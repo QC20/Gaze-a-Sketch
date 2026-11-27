@@ -422,6 +422,7 @@ function toggleMode() {
 
 /* ───────────────────────── mouse mode ───────────────────────── */
 async function useMouse() {
+  if (prefs.sound && !sound.enabled) toggleSound(true);
   state.abort?.abort();
   tracker.stopCamera();
   state.cameraOn = false;
@@ -437,7 +438,7 @@ async function useMouse() {
 
 /* ───────────────────────── eye mode: onboarding ───────────────────────── */
 async function startEye() {
-  if (prefs.sound) toggleSound(true);
+  if (prefs.sound && !sound.enabled) toggleSound(true); // a click is the user gesture browsers require
   const fromIntro = state.phase === 'intro';
   setMode('eye');
   setPhase('loading');
