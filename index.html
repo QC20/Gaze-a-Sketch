@@ -102,6 +102,9 @@
   <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M5.3 18.7l1.6-1.6M17.1 6.9l1.6-1.6"/></symbol>
   <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3.5l9.5 16.5h-19z"/><path d="M12 10v4.5M12 17.2h.01"/></symbol>
   <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 20l1.1-4.2L16.6 4.3a2.2 2.2 0 0 1 3.1 3.1L8.2 18.9z"/><path d="M14.3 6.6l3.1 3.1"/></symbol>
+  <symbol id="i-gallery" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="3"/><circle cx="9" cy="10" r="1.7"/><path d="M3.5 17l5-4.4 4 3.4 3-2.4 5 4"/></symbol>
+  <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></symbol>
 </svg>
 
 <div class="app" id="app" data-phase="intro" data-mode="attract">
@@ -132,10 +135,16 @@
     <button class="tool primary" data-action="shake" data-dwell type="button" title="Shake the screen clean (E) — or hold your gaze here">
       <svg class="ico" aria-hidden="true"><use href="#i-shake"/></svg><span>Shake</span>
     </button>
+    <button class="tool" data-action="pen" type="button" aria-haspopup="dialog" aria-expanded="false" title="Pen color, line weight, speed and symmetry (P)">
+      <span class="pen-dot" aria-hidden="true"></span><span>Pen</span>
+    </button>
+    <button class="tool" data-action="gallery" type="button" title="Example drawings you can watch or trace (G)">
+      <svg class="ico" aria-hidden="true"><use href="#i-gallery"/></svg><span>Gallery</span>
+    </button>
     <button class="tool" data-action="recenter" data-needs="eye" type="button" title="Fix drift: look at the center dot (R)">
       <svg class="ico" aria-hidden="true"><use href="#i-center"/></svg><span>Re-center</span>
     </button>
-    <button class="tool" data-action="calibrate" data-needs="eye" type="button" title="Run the 13-dot calibration again (C)">
+    <button class="tool" data-action="calibrate" data-needs="eye" type="button" title="Run the calibration again (C)">
       <svg class="ico" aria-hidden="true"><use href="#i-refresh"/></svg><span>Calibrate</span>
     </button>
     <button class="tool" data-action="mode" type="button" title="Switch between eye tracking and mouse (M)">
@@ -173,7 +182,9 @@
           </div>
 
           <div class="screen" id="screen" role="img" aria-label="The drawing screen. Your gaze moves the stylus and draws a continuous line.">
+            <canvas id="guide" aria-hidden="true"></canvas>
             <canvas id="ink"></canvas>
+            <i class="axis axis-v" aria-hidden="true"></i><i class="axis axis-h" aria-hidden="true"></i>
             <div class="grain"></div>
             <div class="stylus" id="stylus"><i></i></div>
             <div class="gaze-dot" id="gazeDot" hidden></div>
@@ -187,7 +198,7 @@
             <span class="eye-caption" id="eyeCaption">camera off</span>
           </div>
 
-          <div class="knob knob-left" aria-hidden="true">
+          <div class="knob knob-left" data-action="next-color" data-dwell data-dwell-time="1.1" title="Click — or stare at it — to change the pen color" aria-hidden="true">
             <svg class="knob-base" viewBox="0 0 200 200">
               <circle cx="100" cy="100" r="98" fill="url(#kb-boss)"/>
               <circle cx="100" cy="100" r="97" fill="none" stroke="#5e0a04" stroke-opacity=".6" stroke-width="3"/>
@@ -206,7 +217,7 @@
               <circle cx="100" cy="100" r="77" fill="none" stroke="url(#kb-rim)" stroke-width="3"/>
             </svg>
           </div>
-          <div class="knob knob-right" aria-hidden="true">
+          <div class="knob knob-right" data-action="next-weight" data-dwell data-dwell-time="1.1" title="Click — or stare at it — to change the line weight" aria-hidden="true">
             <svg class="knob-base" viewBox="0 0 200 200">
               <circle cx="100" cy="100" r="98" fill="url(#kb-boss)"/>
               <circle cx="100" cy="100" r="97" fill="none" stroke="#5e0a04" stroke-opacity=".6" stroke-width="3"/>
@@ -228,7 +239,10 @@
         </div>
       </div>
     </div>
-    <p class="hint" id="hint" aria-live="polite"></p>
+    <div class="hintbar">
+      <p class="hint" id="hint" aria-live="polite"></p>
+      <div class="chips" id="chips"></div>
+    </div>
   </main>
 
   <!-- ───────────── right tool rail ───────────── -->
@@ -324,45 +338,97 @@
   <button class="btn ghost calib-cancel" id="calibCancel" type="button">Cancel (Esc)</button>
 </section>
 
-<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<div class="toast" id="toast" role="status" aria-live="polite"><span id="toastText"></span><button type="button" id="toastAction" hidden></button></div>
 
 <!-- ───────────── dialogs ───────────── -->
 <dialog id="settings" class="sheet" aria-labelledby="setTitle">
   <form method="dialog">
     <header><h2 id="setTitle">Tune</h2><button class="x" value="close" aria-label="Close"><svg class="ico"><use href="#i-close"/></svg></button></header>
+    <p class="note">Pen color, weight and speed live in the <b>Pen</b> menu. This is for the eye tracker itself.</p>
     <label class="field">
       <span>Gaze smoothing <small id="smoothVal"></small></span>
       <input type="range" id="smooth" min="0" max="100" step="1">
       <span class="range-labels"><em>Snappy</em><em>Steady</em></span>
     </label>
-    <label class="field">
-      <span>Line weight <small id="weightVal"></small></span>
-      <input type="range" id="weight" min="0" max="100" step="1">
-      <span class="range-labels"><em>Fine</em><em>Bold</em></span>
-    </label>
+    <div class="field">
+      <span>Calibration <small>more dots = more accurate, and unlocks a curved model</small></span>
+      <div class="seg" id="calibSeg" role="radiogroup" aria-label="Calibration detail">
+        <button type="button" role="radio" data-calib="standard">Standard · 13 dots</button>
+        <button type="button" role="radio" data-calib="precise">Precise · 25 dots</button>
+      </div>
+    </div>
+    <label class="check"><input type="checkbox" id="hd"><span>High-detail camera (1080p) <small>more pixels on your irises; can be heavy on slow computers</small></span></label>
+    <label class="check"><input type="checkbox" id="gestures"><span>Face gestures <small>shake your head to erase, wink to lift the pen</small></span></label>
     <label class="check"><input type="checkbox" id="showGaze"><span>Show the raw gaze dot <small>(handy for checking tracking accuracy)</small></span></label>
-    <label class="check"><input type="checkbox" id="showEyes" checked><span>Show my eyes in the sensor window <small>(turn off to hide the camera image)</small></span></label>
+    <label class="check"><input type="checkbox" id="showEyes"><span>Show my eyes in the sensor window <small>(turn off to hide the camera image)</small></span></label>
+    <p class="note perf" id="perfInfo"></p>
   </form>
 </dialog>
 
 <dialog id="help" class="sheet wide" aria-labelledby="helpTitle">
   <form method="dialog">
     <header><h2 id="helpTitle">How it works</h2><button class="x" value="close" aria-label="Close"><svg class="ico"><use href="#i-close"/></svg></button></header>
-    <p>Your webcam finds your face and irises with an on-device model (<a href="https://ai.google.dev/edge/mediapipe/solutions/vision/face_landmarker" target="_blank" rel="noopener">MediaPipe Face Landmarker</a>). During calibration you look at 13 dots, which teaches a small model how <em>your</em> eye shape, screen and seating map to a spot on the screen. The stylus then follows that spot — and, like the real toy, the line never lifts.</p>
-    <h3>Tips for steadier lines</h3>
+    <p>Your webcam finds your face and irises with an on-device model (<a href="https://ai.google.dev/edge/mediapipe/solutions/vision/face_landmarker" target="_blank" rel="noopener">MediaPipe Face Landmarker</a>). During calibration you look at dots, which teaches a small model how <em>your</em> eye shape, screen and seating map to a spot on the screen. The stylus then follows that spot — slowly and smoothly, on purpose.</p>
+    <h3>Steadier lines</h3>
     <ul>
-      <li>Light on your face, not behind you. Avoid strong reflections in glasses.</li>
-      <li>Sit about an arm’s length away and keep your head fairly still.</li>
+      <li>Light on your face, not behind you. Sit about an arm’s length away and keep your head fairly still.</li>
+      <li><b>Pen → Pen speed</b> makes the stylus slower (steadier) or quicker. <kbd>[</kbd> and <kbd>]</kbd> nudge it.</li>
+      <li><b>Gallery → Trace</b> puts a dotted outline on the screen; the pen is gently pulled along it. Great for drawing real pictures with noisy gaze.</li>
       <li>Stylus drifting? Look at the center and press <kbd>R</kbd>. Or look at a spot and <b>click it</b> — every click teaches the tracker.</li>
-      <li>Too jittery or too sluggish? Adjust <b>Tune → Gaze smoothing</b>.</li>
+      <li><b>Tune → Precise calibration</b> (25 dots) and the 1080p camera option can improve accuracy.</li>
+    </ul>
+    <h3>Playful controls</h3>
+    <ul>
+      <li><b>Stare at the left knob</b> for a moment to change color, the <b>right knob</b> for line weight.</li>
+      <li><b>Shake your head</b> to shake the screen clean. <kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>Z</kbd> brings the drawing back.</li>
+      <li><b>Wink</b> (or hold <kbd>Space</kbd>) to lift the pen and move without drawing.</li>
+      <li>Look away from the screen and the pen lifts by itself. <b>Pen → Symmetry</b> mirrors your lines; the rainbow pen cycles colors.</li>
     </ul>
     <h3>Shake to erase</h3>
-    <p>Press <kbd>E</kbd>, click <b>Shake</b>, hold your gaze on the Shake button for a moment, or grab the red frame and fling it around.</p>
+    <p>Press <kbd>E</kbd>, click <b>Shake</b>, hold your gaze on it, or grab the red frame and fling it around.</p>
     <h3>Shortcuts</h3>
-    <p class="keys"><kbd>E</kbd> shake · <kbd>R</kbd> re-center · <kbd>C</kbd> calibrate · <kbd>M</kbd> eyes/mouse · <kbd>S</kbd> save · <kbd>F</kbd> fullscreen · <kbd>Esc</kbd> cancel</p>
+    <p class="keys"><kbd>E</kbd> shake · <kbd>P</kbd> pen · <kbd>G</kbd> gallery · <kbd>1</kbd>–<kbd>0</kbd> colors · <kbd>[</kbd> <kbd>]</kbd> speed · <kbd>Space</kbd> pen up · <kbd>R</kbd> re-center · <kbd>C</kbd> calibrate · <kbd>M</kbd> eyes/mouse · <kbd>S</kbd> save · <kbd>F</kbd> fullscreen · <kbd>Esc</kbd> cancel</p>
     <h3>Privacy</h3>
     <p>Everything runs in your browser. Camera frames are never recorded, stored or sent anywhere, and the site makes no network requests besides loading its own files.</p>
-    <p class="fine">An independent fan project, inspired by the classic Etch&nbsp;A&nbsp;Sketch® toy; not affiliated with or endorsed by its makers. Source on <a href="https://github.com/QC20/Gaze-a-Sketch" target="_blank" rel="noopener">GitHub</a>.</p>
+    <p class="fine">The gallery drawings are simulated: a clean outline walked by a jittery, drifting “gaze” and run through this app’s real smoothing and pen — not recordings of a real person. An independent fan project, inspired by the classic Etch&nbsp;A&nbsp;Sketch® toy; not affiliated with or endorsed by its makers. Source on <a href="https://github.com/QC20/Gaze-a-Sketch" target="_blank" rel="noopener">GitHub</a>.</p>
+  </form>
+</dialog>
+
+<!-- ───────────── pen popover ───────────── -->
+<div class="pop" id="penPop" hidden role="dialog" aria-label="Pen settings">
+  <div class="pop-head"><strong>Pen</strong><button type="button" class="x sm" data-pop-close aria-label="Close"><svg class="ico"><use href="#i-close"/></svg></button></div>
+  <div class="field-label">Color</div>
+  <div class="swatches" id="swatches" role="radiogroup" aria-label="Pen color"></div>
+  <label class="field">
+    <span>Line weight <small id="weightVal"></small></span>
+    <input type="range" id="weight" min="0" max="100" step="1">
+  </label>
+  <label class="field">
+    <span>Pen speed <small id="speedVal"></small></span>
+    <input type="range" id="speed" min="0" max="100" step="1">
+    <span class="range-labels"><em>Crawl — steadiest</em><em>Quick</em></span>
+  </label>
+  <div class="field">
+    <span>Symmetry</span>
+    <div class="seg" id="symSeg" role="radiogroup" aria-label="Symmetry">
+      <button type="button" role="radio" data-sym="off">Off</button>
+      <button type="button" role="radio" data-sym="mirror">Mirror</button>
+      <button type="button" role="radio" data-sym="kaleido">Kaleido</button>
+    </div>
+  </div>
+  <label class="field" id="assistField">
+    <span>Trace magnet <small id="assistVal"></small></span>
+    <input type="range" id="assist" min="0" max="100" step="1">
+    <span class="range-labels"><em>Off</em><em>Strong pull</em></span>
+  </label>
+</div>
+
+<!-- ───────────── gallery ───────────── -->
+<dialog id="gallery" class="sheet xwide" aria-labelledby="galTitle">
+  <form method="dialog">
+    <header><h2 id="galTitle">Gallery</h2><button class="x" value="close" aria-label="Close"><svg class="ico"><use href="#i-close"/></svg></button></header>
+    <p class="note">What a steady-ish gaze can draw: each is one continuous line, wobbles and all. <b>Watch</b> one draw itself, or <b>Trace</b> it — a dotted outline appears and the pen is gently pulled along it.</p>
+    <div class="gal-grid" id="galGrid"></div>
   </form>
 </dialog>
 

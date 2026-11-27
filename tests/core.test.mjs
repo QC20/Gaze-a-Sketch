@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import { OneEuro2D } from '../js/gaze/filters.js';
 import { GazeModel, solve, trimOutliers, meanFeatures } from '../js/gaze/model.js';
 import { extractFeatures, eyeRegion } from '../js/gaze/features.js';
+import { HeadShakeDetector, WinkDetector } from '../js/gaze/gestures.js';
+import { followStep, penConfig, lazyRadius, sliderToSpeed, speedToSlider, DEFAULT_SPEED } from '../js/stylus.js';
 
 let passed = 0;
 const test = (name, fn) => {
@@ -224,6 +226,120 @@ test('extractFeatures: blendshapes + head matrix + blink are wired through', () 
 test('eyeRegion() boxes both eyes', () => {
   const r = eyeRegion(fakeFace(), 1280, 720);
   assert.ok(r.x0 < 440 && r.x1 > 840 && r.w > 400 && r.h > 20);
+});
+
+
+// ---------------------------------------------------------------- model selection
+function curvedPerson(x, y, noise = 0.003) {
+  const u = (x - 960) / 960;
+  const v = (y - 540) / 540;
+  return { gh: -0.06 * u + 0.03 * u * u + gauss() * noise, gv: 0.035 * v + 0.022 * v * v + 0.01 * u * v + gauss() * noise,
+    vl: 0.03 * v + gauss() * noise * 1.5, op: 0.28 - 0.025 * v + gauss() * noise, bx: 0.25 * u - 0.1 * u * u + gauss() * 0.02, by: -0.2 * v + 0.08 * v * v + gauss() * 0.02,
+    hx: gauss() * 0.004, hy: gauss() * 0.004 };
+}
+const GRID25 = Array.from({ length: 25 }, (_, i) => [0.06 + 0.22 * (i % 5), 0.09 + 0.205 * Math.floor(i / 5)]);
+const groupsFor = (pts, fn) => pts.map(([u, v], i) => { const x = 200 + u * 1500; const y = 120 + v * 850; return { id: `p${i}`, x, y, w: 1, frames: Array.from({ length: 22 }, () => fn(x, y)) }; });
+const heldOutRms = (m, fn) => { const e = []; for (let i = 0; i < 300; i++) { const x = 200 + (0.04 + rnd() * 0.92) * 1500; const y = 120 + (0.04 + rnd() * 0.92) * 850; const p = m.predict(fn(x, y)); e.push(Math.hypot(p.x - x, p.y - y)); } return Math.sqrt(e.reduce((s, v) => s + v * v, 0) / e.length); };
+
+test('model selection picks the curved mapping when the eye-to-screen mapping really is curved', () => {
+  const groups = groupsFor(GRID25, curvedPerson);
+  const m = new GazeModel();
+  assert.ok(m.calibrate(groups));
+  assert.equal(m.config.quad, true, `expected curved model, got ${JSON.stringify(m.config)}`);
+  const linear = new GazeModel();
+  linear.groups = groups.map((g) => ({ ...g, kind: 'cal' }));
+  linear.refit(false); // forced default (linear) config
+  const a = heldOutRms(m, curvedPerson);
+  const b = heldOutRms(linear, curvedPerson);
+  assert.ok(a < b * 0.8, `curved ${a.toFixed(0)}px should clearly beat linear ${b.toFixed(0)}px on held-out looks`);
+});
+
+const linearPerson = (x, y, noise = 0.003) => { const u = (x - 960) / 960; const v = (y - 540) / 540; return { gh: -0.06 * u + 0.004 * v + gauss() * noise, gv: 0.035 * v + 0.006 * u + gauss() * noise, vl: 0.03 * v + gauss() * noise * 1.5, op: 0.28 - 0.025 * v + gauss() * noise, bx: 0.25 * u + gauss() * 0.012, by: -0.2 * v + gauss() * 0.012, hx: gauss() * 0.004, hy: gauss() * 0.004 }; };
+test('model selection keeps the simple model when the mapping is truly linear, at 13 and 25 points', () => {
+  for (const pts of [CAL, GRID25]) {
+  const groups = groupsFor(pts, linearPerson);
+  const m = new GazeModel();
+  assert.ok(m.calibrate(groups));
+  const best = Math.min(...m.selection.map((c) => c.rms));
+  const chosen = m.selection.find((c) => c.quad === m.config.quad && c.lam === m.config.lam);
+  assert.ok(chosen.rms <= best * 1.0001, 'the chosen candidate has the best cross-validated error');
+  assert.ok(!m.config.quad, `a linear person should not need curved terms with ${pts.length} points (${JSON.stringify(m.config)})`);
+  }
+});
+
+test('curved terms do not explode on a glance far outside the calibrated range', () => {
+  const m = new GazeModel();
+  m.calibrate(groupsFor(GRID25, curvedPerson));
+  const far = curvedPerson(200 + 4 * 1500, 120 + 4 * 850); // 4 screens away
+  const p = m.predict(far);
+  assert.ok(Math.abs(p.x) < 20000 && Math.abs(p.y) < 20000, `prediction ${p.x.toFixed(0)},${p.y.toFixed(0)} stays finite`);
+});
+
+// ---------------------------------------------------------------- pen speed
+const ST = () => ({ u: 0.5, v: 0.5, speed: 0 });
+test('slower pen speed means far less scribble from noisy gaze, and defaults are ~3x slower', () => {
+  const scribble = (mult) => {
+    const st = ST();
+    const cfg = { W: 1100, H: 619, ...penConfig('eye', mult), lazy: lazyRadius('eye', 0.78, 1100) };
+    let len = 0;
+    for (let i = 0; i < 60 * 8; i++) {
+      if (i % 2 === 0) var tgt = [0.5 + gauss() * 0.03, 0.5 + gauss() * 0.045];
+      const { du, dv } = followStep(st, tgt, 1 / 60, cfg);
+      len += Math.hypot(du * 1100, dv * 619);
+    }
+    return len;
+  };
+  const slow = scribble(DEFAULT_SPEED.eye);
+  const fast = scribble(1);
+  assert.ok(slow < fast * 0.6, `slow pen scribbles ${slow.toFixed(0)}px vs fast ${fast.toFixed(0)}px`);
+  assert.ok(Math.abs(penConfig('eye', 1).cap / penConfig('eye', DEFAULT_SPEED.eye).cap - 3) < 0.2, 'default eye pen is ~3x slower than the old speed');
+});
+
+test('speed cap: crossing the screen takes ~1/cap seconds', () => {
+  const cross = (mult) => {
+    const st = { u: 0.1, v: 0.5, speed: 0 };
+    const cfg = { W: 1100, H: 619, ...penConfig('eye', mult), lazy: 0 };
+    let t = 0;
+    while (st.u < 0.1 + 0.9 * 0.8 && t < 30) { followStep(st, [0.9, 0.5], 1 / 60, cfg); t += 1 / 60; }
+    return t;
+  };
+  assert.ok(cross(0.33) > 0.85 && cross(0.33) < 1.3, `slow crossing ${cross(0.33).toFixed(2)}s (0.72 screens at 0.79 screens/s ≈ 0.91s)`);
+  assert.ok(cross(1) < 0.55, `fast crossing ${cross(1).toFixed(2)}s`);
+});
+
+test('speed slider maps round-trip on a log scale', () => {
+  for (const s of [0.06, 0.1, 0.33, 0.8, 1]) assert.ok(Math.abs(sliderToSpeed(speedToSlider(s)) / s - 1) < 0.06, `speed ${s}`);
+  assert.equal(speedToSlider(0.06), 0);
+  assert.equal(speedToSlider(1), 100);
+});
+
+// ---------------------------------------------------------------- gestures
+const feed = (det, fn, seconds, hz = 30) => { let fired = false; for (let i = 0; i < seconds * hz; i++) if (det.push(i / hz, fn(i / hz))) fired = true; return fired; };
+
+test('head shake: a quick "no" triggers, normal scanning and jitter do not', () => {
+  assert.ok(feed(new HeadShakeDetector(), (t) => 0.25 * Math.sin(2 * Math.PI * 1.8 * t), 2), 'quick shake fires');
+  assert.ok(feed(new HeadShakeDetector(), (t) => 0.2 * Math.sin(2 * Math.PI * 1.4 * t), 2), 'moderate shake fires');
+  assert.ok(!feed(new HeadShakeDetector(), (t) => 0.1 * Math.sin(2 * Math.PI * 0.3 * t), 12), 'slow gaze-scanning head turns do not fire');
+  assert.ok(!feed(new HeadShakeDetector(), () => gauss() * 0.01, 10), 'jitter does not fire');
+  assert.ok(!feed(new HeadShakeDetector(), (t) => (t < 1 ? 0 : 0.3), 6), 'one head turn does not fire');
+  assert.ok(!feed(new HeadShakeDetector(), (t) => 0.05 * Math.sin(2 * Math.PI * 2 * t), 6), 'small fast wiggles do not fire');
+});
+
+test('head shake: cooldown prevents a retrigger while still shaking', () => {
+  const d = new HeadShakeDetector();
+  let n = 0;
+  for (let i = 0; i < 30 * 3; i++) if (d.push(i / 30, 0.25 * Math.sin(2 * Math.PI * 1.8 * (i / 30)))) n++;
+  assert.equal(n, 1, `fired ${n} times in 3s`);
+});
+
+test('wink: one eye held shut fires once; ordinary blinks do not', () => {
+  const run = (fn, seconds) => { const d = new WinkDetector(); const out = []; let winking = false; for (let i = 0; i < seconds * 30; i++) { const t = i / 30; const [l, r] = fn(t); const w = d.push(t, l, r); if (w) out.push(w); winking ||= d.winking; } return { out, winking }; };
+  assert.deepEqual(run((t) => (t > 0.2 && t < 1.2 ? [0.9, 0.05] : [0.05, 0.05]), 2).out, ['left']);
+  assert.deepEqual(run((t) => (t > 0.2 && t < 1.2 ? [0.05, 0.85] : [0.05, 0.05]), 2).out, ['right']);
+  assert.deepEqual(run((t) => (t > 0.5 && t < 0.7 ? [0.95, 0.95] : [0.05, 0.05]), 2).out, [], 'a two-eyed blink is not a wink');
+  assert.deepEqual(run((t) => (t > 0.5 && t < 0.7 ? [0.9, 0.05] : [0.05, 0.05]), 2).out, [], 'a quick one-eyed twitch is not a wink');
+  assert.deepEqual(run(() => [0.45, 0.4], 2).out, [], 'squinting both eyes is not a wink');
+  assert.ok(run((t) => (t > 0.2 ? [0.9, 0.05] : [0.05, 0.05]), 1).winking, 'tracking is frozen early while a wink is in progress');
 });
 
 console.log(`\n${passed} passed${process.exitCode ? ', some FAILED' : ''}`);

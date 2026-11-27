@@ -106,7 +106,9 @@ export function extractFeatures(lm, W, H, bs = {}, mat = null) {
   const g = (k) => bs[k] ?? 0;
   const bx = (g('eyeLookInLeft') + g('eyeLookOutRight') - g('eyeLookOutLeft') - g('eyeLookInRight')) / 2;
   const by = (g('eyeLookUpLeft') + g('eyeLookUpRight') - g('eyeLookDownLeft') - g('eyeLookDownRight')) / 2;
-  const blink = (g('eyeBlinkLeft') + g('eyeBlinkRight')) / 2;
+  const blinkL = g('eyeBlinkLeft');
+  const blinkR = g('eyeBlinkRight');
+  const blink = (blinkL + blinkR) / 2;
 
   // Head direction: the face's local +Z axis expressed in camera space (3rd column).
   const hx = mat && mat.length >= 16 ? mat[8] : 0;
@@ -126,6 +128,8 @@ export function extractFeatures(lm, W, H, bs = {}, mat = null) {
   return {
     f,
     blink,
+    blinkL,
+    blinkR,
     eyePx: (R.w + L.w) / 2,
     iris: { right: [R.ix, R.iy], left: [L.ix, L.iy], radius: (R.ir + L.ir) / 2 },
   };

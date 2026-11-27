@@ -132,24 +132,27 @@ export class Device {
     return moved;
   }
 
-  /** Grab the red frame and fling it - releasing hands the velocity to the spring. */
+  /** Grab the red frame and fling it - releasing hands the velocity to the spring. A press-and-release without moving is a "tap". */
   bindDrag() {
     const root = this.root;
     root.addEventListener('pointerdown', (e) => {
       if (e.button !== 0 && e.pointerType === 'mouse') return;
       if (e.target.closest('.screen')) return; // the screen is for drawing / click-teaching
       this.held = true;
+      const down = e.target;
       const sx = e.clientX;
       const sy = e.clientY;
       const ox = this.x;
       const oy = this.y;
+      let far = false;
       root.setPointerCapture(e.pointerId);
       document.body.classList.add('is-dragging');
       const move = (ev) => {
+        if (Math.hypot(ev.clientX - sx, ev.clientY - sy) > 6) far = true;
         this.x = clamp(ox + ev.clientX - sx, -260, 260);
         this.y = clamp(oy + ev.clientY - sy, -160, 160);
       };
-      const up = () => {
+      const up = (ev) => {
         root.removeEventListener('pointermove', move);
         root.removeEventListener('pointerup', up);
         root.removeEventListener('pointercancel', up);
@@ -157,6 +160,7 @@ export class Device {
         this.vx = clamp(this.x - this.px, -40, 40);
         this.vy = clamp(this.y - this.py, -40, 40);
         this.held = false;
+        if (!far && ev.type === 'pointerup') this.onTap?.(down);
       };
       root.addEventListener('pointermove', move);
       root.addEventListener('pointerup', up);

@@ -9,8 +9,8 @@
 import { GazeModel, trimOutliers } from './model.js';
 import { clientToScreen } from './coords.js';
 
-/** center first, then a loop around the edge, then four inner points */
-export const POINTS = [
+/** Standard: centre first, then a loop around the edge, then four inner points (13 dots, ~20 s). */
+export const POINTS_STANDARD = [
   [0.5, 0.5],
   [0.06, 0.09], [0.5, 0.09], [0.94, 0.09],
   [0.94, 0.5],
@@ -18,6 +18,15 @@ export const POINTS = [
   [0.06, 0.5],
   [0.28, 0.3], [0.72, 0.3], [0.72, 0.7], [0.28, 0.7],
 ];
+
+/** Precise: a 5x5 grid walked in a snake so each jump is short (25 dots, ~40 s). Enough points for a curved model. */
+export const POINTS_PRECISE = Array.from({ length: 25 }, (_, i) => {
+  const row = Math.floor(i / 5);
+  const col = row % 2 ? 4 - (i % 5) : i % 5;
+  return [0.06 + 0.22 * col, 0.09 + 0.205 * row];
+});
+
+export const POINT_SETS = { standard: POINTS_STANDARD, precise: POINTS_PRECISE };
 
 const SETTLE_MS = 700; // let the eyes land on the dot
 const COLLECT_FRAMES = 24;
@@ -94,16 +103,22 @@ export class Calibrator {
     });
   }
 
-  /** Full calibration. Resolves `{ model, cv }`; rejects with AbortError if cancelled. */
-  async run(signal) {
+  /**
+   * Full calibration. Resolves `{ model, cv }`; rejects with AbortError if cancelled.
+   * @param {AbortSignal} [signal]
+   * @param {{detail?: 'standard'|'precise'}} [opts]
+   */
+  async run(signal, { detail = 'standard' } = {}) {
+    const points = POINT_SETS[detail] ?? POINTS_STANDARD;
+    const frames = detail === 'precise' ? 20 : COLLECT_FRAMES; // slightly shorter holds keep the long version bearable
     const groups = [];
-    for (let i = 0; i < POINTS.length; i++) {
-      const [u, v] = POINTS[i];
-      this.ui.step(i, POINTS.length);
-      let samples = await this.collectAt(u, v, {}, signal);
+    for (let i = 0; i < points.length; i++) {
+      const [u, v] = points[i];
+      this.ui.step(i, points.length);
+      let samples = await this.collectAt(u, v, { frames }, signal);
       if (samples.length < MIN_FRAMES) {
         this.ui.retry();
-        samples = await this.collectAt(u, v, { maxMs: COLLECT_MAX_MS * 1.5 }, signal);
+        samples = await this.collectAt(u, v, { frames, maxMs: COLLECT_MAX_MS * 1.5 }, signal);
       }
       this.ui.done?.(i);
       if (samples.length < MIN_FRAMES) continue; // give up on this point, keep going
@@ -116,7 +131,7 @@ export class Calibrator {
         w: 1,
       });
     }
-    if (groups.length < 9) throw new Error('Not enough steady eye samples - try again with your face well lit and in view.');
+    if (groups.length < Math.ceil(points.length * 0.7)) throw new Error('Not enough steady eye samples - try again with your face well lit and in view.');
     const model = new GazeModel();
     if (!model.calibrate(groups)) throw new Error('Calibration failed - please try again.');
     return { model, cv: model.crossValidate() };

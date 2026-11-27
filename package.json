@@ -11,6 +11,7 @@
   },
   "scripts": {
     "start": "python3 -m http.server 8080",
-    "test": "node tests/core.test.mjs"
+    "test": "node tests/core.test.mjs",
+    "examples": "node scripts/make-examples.mjs"
   }
 }

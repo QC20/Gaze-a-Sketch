@@ -1,15 +1,21 @@
 /**
- * The drawing layer: one unbroken line, like the real toy.
+ * The drawing layer.
  *
- * Points are stored in normalised screen coordinates (0..1) so the drawing
- * survives window resizes (we simply redraw the path) and can be exported at
- * any resolution.
+ * A drawing is a list of STROKES, each with its own color and width and a polyline of points in
+ * normalised screen coordinates (0..1). That makes it resolution-independent (the path is simply
+ * redrawn on resize / export), lets every part of the line have its own color, and makes Undo
+ * trivial (keep the old list).
  *
- * Erasing mimics powder settling back over the screen: instead of a hard
- * wipe, `fadeStep()` removes the ink through a random speckle mask so the
- * line dissolves into grains.
+ * The line is still "continuous" in spirit: changing color or weight starts a new stroke from the
+ * exact point where the old one ended, so there is no visible gap. Only a deliberate pen lift
+ * (looking away, winking, Space) breaks the line.
+ *
+ * Symmetry modes drive several "pens" at once, each writing mirrored strokes.
+ *
+ * Erasing mimics powder settling back over the screen: `fadeStep()` removes the ink through a random
+ * speckle mask so the line dissolves into grains.
  */
-const INK = '#2f2f35';
+export const DEFAULT_COLOR = '#2f2f35';
 
 function makeSpeckle(size = 128) {
   const c = document.createElement('canvas');
@@ -24,6 +30,12 @@ function makeSpeckle(size = 128) {
   return c;
 }
 
+const SYMMETRY = {
+  off: [(u, v) => [u, v]],
+  mirror: [(u, v) => [u, v], (u, v) => [1 - u, v]],
+  kaleido: [(u, v) => [u, v], (u, v) => [1 - u, v], (u, v) => [u, 1 - v], (u, v) => [1 - u, 1 - v]],
+};
+
 export class Ink {
   /**
    * @param {HTMLCanvasElement} canvas
@@ -33,31 +45,56 @@ export class Ink {
     this.canvas = canvas;
     this.host = host;
     this.ctx = canvas.getContext('2d');
-    this.pts = [];
-    this.last = null;
+    /** @type {{c:string, w:number, pts:number[]}[]} w is the line width as a fraction of the screen width */
+    this.strokes = [];
+    this.symmetry = 'off';
+    this.pens = SYMMETRY.off.map((map) => ({ map, cur: null, last: null }));
+    this.color = DEFAULT_COLOR;
+    this.rainbow = false;
+    this.hue = 200;
     this.w = 1;
     this.h = 1;
     this.dpr = 1;
-    this.weight = 0.5; // 0..1 user setting
+    this.weight = 0.5; // 0..1 user setting; applies to NEW strokes
     this.speckle = makeSpeckle();
     this.pattern = null;
   }
 
   get isEmpty() {
-    return this.pts.length < 2;
+    return this.strokes.length === 0;
   }
 
-  /** Line thickness in CSS px for the current screen size. */
-  lineWidth(w = this.w) {
-    return Math.max(1.5, w / 420) * (0.55 + this.weight * 1.15);
+  /** The color the next segment will be drawn in. */
+  get currentColor() {
+    return this.rainbow ? `hsl(${Math.round(this.hue / 6) * 6} 78% 48%)` : this.color;
   }
 
-  setWeight(w) {
-    this.weight = w;
-    this.resize();
+  /** Line thickness in CSS px for a screen `w` px wide and the current weight setting. */
+  lineWidth(w = this.w, weight = this.weight) {
+    return Math.max(1.5, w / 420) * (0.55 + weight * 1.15);
   }
 
-  /** Match the canvas to the host (call on layout changes). Redraws the path. */
+  setWeight(weight) {
+    this.weight = weight;
+  }
+
+  setColor(color) {
+    this.color = color;
+    this.rainbow = false;
+  }
+
+  setRainbow(on) {
+    this.rainbow = on;
+  }
+
+  setSymmetry(mode) {
+    if (!SYMMETRY[mode] || mode === this.symmetry) return;
+    this.penUp();
+    this.symmetry = mode;
+    this.pens = SYMMETRY[mode].map((map) => ({ map, cur: null, last: null }));
+  }
+
+  /** Match the canvas to the host (call on layout changes). Redraws everything. */
   resize() {
     const w = this.host.offsetWidth || 1;
     const h = this.host.offsetHeight || 1;
@@ -71,95 +108,123 @@ export class Ink {
     this.redraw();
   }
 
-  style(ctx = this.ctx, scale = this.dpr, lw = this.lineWidth()) {
-    ctx.setTransform(scale, 0, 0, scale, 0, 0);
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    ctx.strokeStyle = INK;
-    ctx.fillStyle = INK;
-    ctx.lineWidth = lw;
-  }
-
-  /** Trace `pts` (with NaN pen-lift markers) onto a context at the given size. */
-  tracePath(c, w, h) {
-    const p = this.pts;
-    let start = true;
-    c.beginPath();
-    for (let i = 0; i < p.length; i += 2) {
-      const u = p[i];
-      if (u !== u) {
-        start = true; // NaN marker: the pen was lifted here
-        continue;
-      }
-      const x = u * w;
-      const y = p[i + 1] * h;
-      if (start) {
-        c.moveTo(x, y);
-        c.lineTo(x, y); // zero-length segment: a round-capped dot for single points
-        start = false;
-      } else {
-        c.lineTo(x, y);
-      }
+  /** Paint one stroke onto a context. `W`/`H` are the target size in the context's units. */
+  paintStroke(c, s, W, H, scale = 1) {
+    c.lineCap = 'round';
+    c.lineJoin = 'round';
+    c.strokeStyle = s.c;
+    c.fillStyle = s.c;
+    const lw = Math.max(1, s.w * W) * scale;
+    c.lineWidth = lw;
+    const p = s.pts;
+    if (p.length < 4) {
+      c.beginPath();
+      c.arc(p[0] * W * scale, p[1] * H * scale, lw / 2, 0, Math.PI * 2);
+      c.fill();
+      return;
     }
+    c.beginPath();
+    c.moveTo(p[0] * W * scale, p[1] * H * scale);
+    for (let i = 2; i < p.length; i += 2) c.lineTo(p[i] * W * scale, p[i + 1] * H * scale);
+    c.stroke();
   }
 
   redraw() {
     const c = this.ctx;
     c.setTransform(1, 0, 0, 1, 0, 0);
     c.clearRect(0, 0, this.canvas.width, this.canvas.height);
-    this.style();
-    if (this.pts.length) {
-      this.tracePath(c, this.w, this.h);
-      c.stroke();
+    for (const s of this.strokes) this.paintStroke(c, s, this.w, this.h, this.dpr);
+    for (const pen of this.pens) {
+      const s = pen.cur;
+      pen.last = s ? [s.pts[s.pts.length - 2] * this.w, s.pts[s.pts.length - 1] * this.h] : null;
     }
-    const n = this.pts.length;
-    this.last = n && this.pts[n - 2] === this.pts[n - 2] ? [this.pts[n - 2] * this.w, this.pts[n - 1] * this.h] : null;
   }
 
   /** Extend the line to (u, v) in 0..1 screen coordinates. */
   lineTo(u, v) {
+    const color = this.currentColor;
+    let travelled = 0;
+    for (const pen of this.pens) {
+      const [pu, pv] = pen.map(u, v);
+      travelled = Math.max(travelled, this.penTo(pen, pu, pv, color));
+    }
+    if (this.rainbow) this.hue = (this.hue + travelled * 0.45) % 360; // a full spectrum every ~800 px
+  }
+
+  /** @returns {number} px travelled by this pen */
+  penTo(pen, u, v, color) {
+    const c = this.ctx;
     const x = u * this.w;
     const y = v * this.h;
-    const c = this.ctx;
-    if (!this.last) {
-      this.pts.push(u, v);
-      this.last = [x, y];
-      this.style();
-      c.beginPath();
-      c.arc(x, y, this.lineWidth() / 2, 0, Math.PI * 2);
-      c.fill();
-      return;
+    const rel = this.lineWidth() / this.w;
+    let s = pen.cur;
+
+    if (s && (s.c !== color || Math.abs(s.w - rel) > 1e-6)) {
+      // style changed: carry on from exactly where the line ended, as a new stroke
+      s = pen.cur = this.newStroke(color, rel, s.pts[s.pts.length - 2], s.pts[s.pts.length - 1]);
     }
-    const dx = x - this.last[0];
-    const dy = y - this.last[1];
-    if (dx * dx + dy * dy < 0.12) return; // sub-pixel: skip
-    this.style();
+    if (!s) {
+      s = pen.cur = this.newStroke(color, rel, u, v);
+      c.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+      this.paintStroke(c, s, this.w, this.h);
+      pen.last = [x, y];
+      return 0;
+    }
+    const dx = x - pen.last[0];
+    const dy = y - pen.last[1];
+    const d2 = dx * dx + dy * dy;
+    if (d2 < 0.12) return 0; // sub-pixel: skip
+    c.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    c.lineCap = 'round';
+    c.strokeStyle = s.c;
+    c.lineWidth = Math.max(1, s.w * this.w);
     c.beginPath();
-    c.moveTo(this.last[0], this.last[1]);
+    c.moveTo(pen.last[0], pen.last[1]);
     c.lineTo(x, y);
     c.stroke();
-    this.pts.push(u, v);
-    this.last = [x, y];
+    s.pts.push(u, v);
+    pen.last = [x, y];
+    return Math.sqrt(d2);
+  }
+
+  newStroke(c, w, u, v) {
+    const s = { c, w, pts: [u, v] };
+    this.strokes.push(s);
+    return s;
   }
 
   /** Lift the pen: the next lineTo() starts a new, disconnected stroke. */
   penUp() {
-    if (this.pts.length && this.pts[this.pts.length - 2] === this.pts[this.pts.length - 2]) this.pts.push(NaN, NaN);
-    this.last = null;
+    for (const pen of this.pens) {
+      pen.cur = null;
+      pen.last = null;
+    }
   }
 
-  /** Forget the path but keep the pen position (so the next stroke continues from it). */
+  /** Forget everything immediately. */
   clear() {
-    this.pts = [];
-    this.last = null;
+    this.strokes = [];
+    this.penUp();
     this.ctx.setTransform(1, 0, 0, 1, 0, 0);
     this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
   }
 
   /** Forget the path now; visually fade the existing pixels over several calls to fadeStep(). */
   beginDissolve() {
-    this.pts = [];
-    this.last = null;
+    this.strokes = [];
+    this.penUp();
+  }
+
+  /** A deep copy of the drawing, for Undo. */
+  snapshot() {
+    return this.strokes.map((s) => ({ c: s.c, w: s.w, pts: s.pts.slice() }));
+  }
+
+  /** Put a snapshot back (underneath anything drawn since). */
+  restore(snap) {
+    this.strokes = [...snap, ...this.strokes];
+    this.penUp();
+    this.redraw();
   }
 
   /** Remove a random fraction of the ink through the speckle mask. */
@@ -210,11 +275,7 @@ export class Ink {
       g.fillRect((rnd() * W) | 0, (rnd() * H) | 0, rnd() < 0.15 ? 2 : 1, 1); // integer coords: no anti-aliased smear
     }
 
-    this.style(g, 1, this.lineWidth() * (W / this.w));
-    if (this.pts.length) {
-      this.tracePath(g, W, H);
-      g.stroke();
-    }
+    for (const s of this.strokes) this.paintStroke(g, s, W, H);
 
     g.font = `italic ${Math.round(W / 70)}px Pacifico, cursive`;
     g.fillStyle = 'rgba(60,60,66,.55)';

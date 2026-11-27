@@ -16,7 +16,11 @@
  *    would make later head movement look enormous.
  *  - Each calibration target is one "group" whose total weight is equal no
  *    matter how many frames it collected.
- *  - Leave-one-target-out cross-validation gives an honest accuracy number.
+ *  - Leave-one-target-out cross-validation gives an honest accuracy number - and is also used to
+ *    CHOOSE the model: after each calibration we try a few candidates (linear vs. curved mapping,
+ *    different regularisation strengths) and keep whichever predicts the held-out dots best. The
+ *    curved mapping can capture the nonlinearity of eye-to-screen geometry near the edges, but only
+ *    pays off with enough calibration points, so it must win on held-out error to be used.
  */
 
 export const FEATURE_KEYS = ['gh', 'gv', 'vl', 'op', 'bx', 'by', 'hx', 'hy'];
@@ -56,7 +60,22 @@ export function solve(A, b) {
 /** @typedef {{[k:string]:number}} Features */
 /** @typedef {{f:Features,x:number,y:number,w:number}} Sample */
 
-function fitSamples(samples) {
+const QUAD_PAIRS = [[0, 0], [1, 1], [0, 1]]; // gh², gv², gh·gv (indices into FEATURE_KEYS)
+const QUAD_LAMBDA = 1.2;
+const Z_CLAMP = 2.5; // curved terms must not explode when a glance lands far outside the calibrated range
+
+const clampZ = (z) => (z < -Z_CLAMP ? -Z_CLAMP : z > Z_CLAMP ? Z_CLAMP : z);
+
+function designRow(z, quad) {
+  const row = [1, ...z];
+  if (quad) for (const [i, j] of QUAD_PAIRS) row.push(clampZ(z[i]) * clampZ(z[j]));
+  return row;
+}
+
+export const DEFAULT_CONFIG = Object.freeze({ quad: false, lam: 1 });
+
+function fitSamples(samples, cfg = DEFAULT_CONFIG) {
+  const { quad = false, lam = 1 } = cfg;
   if (samples.length < 4) return null;
   const W = samples.reduce((s, a) => s + a.w, 0);
   const mu = {};
@@ -75,34 +94,40 @@ function fitSamples(samples) {
     sigma[k] = Math.max(Math.sqrt(v / W), SCALE_FLOOR[k]);
   }
 
-  const n = FEATURE_KEYS.length + 1;
+  const n = 1 + FEATURE_KEYS.length + (quad ? QUAD_PAIRS.length : 0);
+  const rows = samples.map((s) => designRow(FEATURE_KEYS.map((k) => ((s.f[k] ?? 0) - mu[k]) / sigma[k]), quad));
   const beta = {};
   for (const o of ['x', 'y']) {
     const A = Array.from({ length: n }, () => new Array(n).fill(0));
     const b = new Array(n).fill(0);
-    for (const s of samples) {
-      const z = [1, ...FEATURE_KEYS.map((k) => ((s.f[k] ?? 0) - mu[k]) / sigma[k])];
+    for (let r = 0; r < samples.length; r++) {
+      const z = rows[r];
+      const w = samples[r].w;
       for (let i = 0; i < n; i++) {
-        b[i] += s.w * z[i] * s[o];
-        for (let j = 0; j < n; j++) A[i][j] += s.w * z[i] * z[j];
+        b[i] += w * z[i] * samples[r][o];
+        for (let j = 0; j < n; j++) A[i][j] += w * z[i] * z[j];
       }
     }
-    for (let i = 1; i < n; i++) A[i][i] += lambdaFor(o, FEATURE_KEYS[i - 1]);
+    for (let i = 1; i < n; i++) {
+      const k = i - 1;
+      const pen = k < FEATURE_KEYS.length ? lambdaFor(o, FEATURE_KEYS[k]) * (HEAD.has(FEATURE_KEYS[k]) || PRIMARY[o].has(FEATURE_KEYS[k]) ? 1 : lam) : QUAD_LAMBDA * lam;
+      A[i][i] += pen;
+    }
     const sol = solve(A, b);
     if (!sol) return null;
     beta[o] = sol;
   }
-  return { mu, sigma, bx: beta.x, by: beta.y };
+  return { mu, sigma, quad, bx: beta.x, by: beta.y };
 }
 
 function predictWith(m, f) {
-  let x = m.bx[0];
-  let y = m.by[0];
-  for (let i = 0; i < FEATURE_KEYS.length; i++) {
-    const k = FEATURE_KEYS[i];
-    const z = ((f[k] ?? 0) - m.mu[k]) / m.sigma[k];
-    x += m.bx[i + 1] * z;
-    y += m.by[i + 1] * z;
+  const z = FEATURE_KEYS.map((k) => ((f[k] ?? 0) - m.mu[k]) / m.sigma[k]);
+  const row = designRow(z, m.quad);
+  let x = 0;
+  let y = 0;
+  for (let i = 0; i < row.length; i++) {
+    x += m.bx[i] * row[i];
+    y += m.by[i] * row[i];
   }
   return { x, y };
 }
@@ -139,11 +164,40 @@ export function trimOutliers(frames, keys = ['gh', 'gv', 'bx', 'by'], limit = 3.
  * A group is one fixation target: many feature frames that all belong to one
  * known on-screen point.  @typedef {{id:string,kind:'cal'|'click',frames:Features[],x:number,y:number,w:number}} Group
  */
+/** Candidate models tried after each calibration (simplest first). */
+const CANDIDATES = [
+  { quad: false, lam: 1 },
+  { quad: false, lam: 0.35 },
+  { quad: false, lam: 3 },
+  { quad: true, lam: 1 },
+  { quad: true, lam: 3 },
+];
+// Leave-one-out error on a handful of points is noisy, so a curved model must earn its place:
+// enough calibration points to fit it at all, and a clear (>= 7%) win over the best linear model.
+const CURVED_MUST_WIN_BY = 0.93;
+const MIN_GROUPS_FOR_SELECTION = 11;
+const MIN_GROUPS_FOR_CURVED = 18;
+
+function groupSamples(groups, skip = null) {
+  const out = [];
+  for (const g of groups) {
+    if (g === skip) continue;
+    const each = g.w / g.frames.length;
+    for (const f of g.frames) out.push({ f, x: g.x, y: g.y, w: each });
+  }
+  return out;
+}
+
+/**
+ * A group is one fixation target: many feature frames that all belong to one
+ * known on-screen point.  @typedef {{id:string,kind:'cal'|'click',frames:Features[],x:number,y:number,w:number}} Group
+ */
 export class GazeModel {
   constructor() {
     /** @type {Group[]} */
     this.groups = [];
     this.fit = null;
+    this.config = DEFAULT_CONFIG;
     this.bias = { x: 0, y: 0 };
     this.maxClickGroups = 60;
   }
@@ -155,14 +209,15 @@ export class GazeModel {
   clear() {
     this.groups = [];
     this.fit = null;
+    this.config = DEFAULT_CONFIG;
     this.bias = { x: 0, y: 0 };
   }
 
-  /** Replace everything with a fresh calibration. */
+  /** Replace everything with a fresh calibration (and pick the best model for it). */
   calibrate(groups) {
     this.groups = groups.map((g) => ({ ...g, kind: 'cal' }));
     this.bias = { x: 0, y: 0 };
-    return this.refit();
+    return this.refit(true);
   }
 
   /** Teach the model one extra (features -> point) pair, e.g. from a click. */
@@ -175,17 +230,26 @@ export class GazeModel {
       this.groups = this.groups.filter((g) => !drop.includes(g));
     }
     this.bias = { x: 0, y: 0 };
-    return this.refit();
+    return this.refit(false);
   }
 
-  refit() {
-    const samples = [];
-    for (const g of this.groups) {
-      const each = g.w / g.frames.length;
-      for (const f of g.frames) samples.push({ f, x: g.x, y: g.y, w: each });
-    }
-    this.fit = fitSamples(samples);
+  refit(select = false) {
+    if (select) this.config = this.selectConfig();
+    this.fit = fitSamples(groupSamples(this.groups), this.config);
     return !!this.fit;
+  }
+
+  /** Leave-one-target-out search over CANDIDATES. Falls back to the default with too few points. */
+  selectConfig() {
+    const cal = this.groups.filter((g) => g.kind === 'cal');
+    if (cal.length < MIN_GROUPS_FOR_SELECTION) return DEFAULT_CONFIG;
+    const allowCurved = cal.length >= MIN_GROUPS_FOR_CURVED;
+    const scored = CANDIDATES.filter((c) => allowCurved || !c.quad).map((cfg) => ({ cfg, rms: this.crossValidate(cfg).rms }));
+    this.selection = scored.map((c) => ({ ...c.cfg, rms: c.rms }));
+    const best = (list) => (list.length ? list.reduce((a, b) => (b.rms < a.rms ? b : a)) : null);
+    const lin = best(scored.filter((c) => !c.cfg.quad));
+    const curved = best(scored.filter((c) => c.cfg.quad));
+    return curved && curved.rms < lin.rms * CURVED_MUST_WIN_BY ? curved.cfg : lin.cfg;
   }
 
   /** Prediction in monitor pixels, including the quick re-center bias. */
@@ -211,17 +275,11 @@ export class GazeModel {
    * Leave-one-target-out cross-validation over the calibration points.
    * Returns RMS error in monitor pixels (how far a *new* look would be off).
    */
-  crossValidate() {
+  crossValidate(cfg = this.config) {
     const cal = this.groups.filter((g) => g.kind === 'cal');
     const errors = [];
     for (const g of cal) {
-      const rest = [];
-      for (const o of this.groups) {
-        if (o === g) continue;
-        const each = o.w / o.frames.length;
-        for (const f of o.frames) rest.push({ f, x: o.x, y: o.y, w: each });
-      }
-      const m = fitSamples(rest);
+      const m = fitSamples(groupSamples(this.groups, g), cfg);
       if (!m) continue;
       const p = predictWith(m, meanFeatures(g.frames));
       errors.push({ id: g.id, err: Math.hypot(p.x - g.x, p.y - g.y) });

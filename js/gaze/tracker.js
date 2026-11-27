@@ -71,6 +71,9 @@ export class GazeTracker {
     this.delegate = null;
     this.errors = 0;
     this._lumaCanvas = null;
+    this.hd = false; // ask the camera for 1080p (more pixels on the iris; heavier on slow machines)
+    this.skipN = 1; // adaptive: run the model on every Nth camera frame
+    this._frameN = 0;
   }
 
   get hasModel() {
@@ -143,13 +146,19 @@ export class GazeTracker {
     return this._loading;
   }
 
-  async startCamera() {
+  async startCamera({ hd = this.hd } = {}) {
     if (this.hasCamera) return;
+    this.hd = hd;
     if (!window.isSecureContext) throw new TrackerError('insecure', 'Camera access needs a secure (https) page.');
     if (!navigator.mediaDevices?.getUserMedia) throw new TrackerError('unsupported', 'This browser cannot access the camera.');
     try {
       this.stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30, max: 60 } },
+        video: {
+          facingMode: 'user',
+          width: { ideal: hd ? 1920 : 1280 },
+          height: { ideal: hd ? 1080 : 720 },
+          frameRate: { ideal: 30, max: 60 },
+        },
         audio: false,
       });
     } catch (e) {
@@ -167,6 +176,17 @@ export class GazeTracker {
     this.W = v.videoWidth;
     this.H = v.videoHeight;
     this.stream.getVideoTracks()[0]?.addEventListener('ended', () => this.emit({ t: performance.now() / 1000, face: false, ended: true }));
+  }
+
+  /** Switch camera resolution on the fly (keeps the model and the processing loop). */
+  async restartCamera({ hd }) {
+    const wasRunning = this.running;
+    this.stop();
+    this.stream?.getTracks().forEach((t) => t.stop());
+    this.stream = null;
+    await this.startCamera({ hd });
+    this.lastVideoTime = -1;
+    if (wasRunning) this.start();
   }
 
   stopCamera() {
@@ -202,6 +222,13 @@ export class GazeTracker {
     this.lastVideoTime = v.currentTime;
     this.W = v.videoWidth;
     this.H = v.videoHeight;
+
+    // Slow computer? Inference blocks the main thread, which makes the whole page (and the pen) stutter.
+    // Measure it, and when the model eats more than ~1 frame of budget, only run it on every Nth camera
+    // frame so the UI keeps its frame rate. (Hysteresis stops it flapping.)
+    if (this.inferMs > 34) this.skipN = Math.min(4, Math.max(this.skipN, Math.ceil(this.inferMs / 30)));
+    else if (this.inferMs < 20 && this.skipN > 1) this.skipN--;
+    if (++this._frameN % this.skipN !== 0) return;
 
     let ts = performance.now();
     if (ts <= this.lastTs) ts = this.lastTs + 1; // MediaPipe needs strictly increasing timestamps
@@ -257,6 +284,8 @@ export class GazeTracker {
       face: true,
       blink: ex.blink > 0.5,
       blinkScore: ex.blink,
+      blinkL: ex.blinkL,
+      blinkR: ex.blinkR,
       f: ex.f,
       eyePx: ex.eyePx,
       iris: ex.iris,
