@@ -1,0 +1,372 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Gaze-a-Sketch — draw with your eyes</title>
+  <meta name="description" content="A shake-to-erase sketch toy you steer with your eyes. Webcam eye tracking runs entirely in your browser — your camera never leaves your device.">
+  <meta name="theme-color" content="#f3ebdd">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Gaze-a-Sketch — draw with your eyes">
+  <meta property="og:description" content="A shake-to-erase sketch toy you steer with your eyes. Runs entirely in your browser.">
+  <meta property="og:url" content="https://qc20.github.io/Gaze-a-Sketch/">
+  <meta property="og:image" content="https://qc20.github.io/Gaze-a-Sketch/assets/og-image.png">
+  <meta name="twitter:card" content="summary_large_image">
+
+  <link rel="preload" href="assets/fonts/pacifico-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="assets/fonts/nunito-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="css/style.css">
+  <script type="module" src="js/main.js"></script>
+</head>
+<body>
+
+<!-- ───────────── shared SVG definitions (gradients, filters, icons) ───────────── -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <linearGradient id="g-body" x1="0" y1="0" x2="0.08" y2="1">
+      <stop offset="0" stop-color="#f1553f"/>
+      <stop offset=".12" stop-color="#e23c29"/>
+      <stop offset=".55" stop-color="#d02b1c"/>
+      <stop offset="1" stop-color="#a5180e"/>
+    </linearGradient>
+    <radialGradient id="g-sheen" cx=".2" cy=".04" r=".8">
+      <stop offset="0" stop-color="#ffb4a0" stop-opacity=".55"/>
+      <stop offset="1" stop-color="#ffb4a0" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="g-vig" cx=".5" cy=".42" r=".78">
+      <stop offset=".55" stop-color="#4a0803" stop-opacity="0"/>
+      <stop offset="1" stop-color="#4a0803" stop-opacity=".42"/>
+    </radialGradient>
+    <linearGradient id="g-rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffb09c" stop-opacity=".95"/>
+      <stop offset=".35" stop-color="#ffb09c" stop-opacity="0"/>
+      <stop offset="1" stop-color="#4f0904" stop-opacity=".55"/>
+    </linearGradient>
+    <linearGradient id="g-lip" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#7d0f07" stop-opacity=".75"/>
+      <stop offset=".5" stop-color="#b82014" stop-opacity="0"/>
+      <stop offset="1" stop-color="#ffa793" stop-opacity=".8"/>
+    </linearGradient>
+    <linearGradient id="g-well" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4f0a04"/>
+      <stop offset="1" stop-color="#8f160c"/>
+    </linearGradient>
+    <filter id="f-grain" x="0" y="0" width="100%" height="100%">
+      <feTurbulence type="fractalNoise" baseFrequency=".9" numOctaves="2" seed="7" result="n"/>
+      <feColorMatrix in="n" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  .55 0 0 0 -.22" result="g"/>
+      <!-- keep the grain only where the body shape is (otherwise it fills the whole filter rectangle) -->
+      <feComposite in="g" in2="SourceGraphic" operator="in"/>
+    </filter>
+
+    <radialGradient id="kb-boss" cx=".36" cy=".3" r=".9">
+      <stop offset="0" stop-color="#e83f2d"/>
+      <stop offset=".7" stop-color="#bf2316"/>
+      <stop offset="1" stop-color="#8b130a"/>
+    </radialGradient>
+    <radialGradient id="kb-face" cx=".38" cy=".3" r=".9">
+      <stop offset="0" stop-color="#fff7f9"/>
+      <stop offset=".6" stop-color="#f4d9e0"/>
+      <stop offset="1" stop-color="#cf9aa9"/>
+    </radialGradient>
+    <linearGradient id="kb-top" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#fffafb"/>
+      <stop offset="1" stop-color="#f2d6de"/>
+    </linearGradient>
+    <linearGradient id="kb-dish" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#dfb0bc"/>
+      <stop offset=".55" stop-color="#f6e2e7"/>
+      <stop offset="1" stop-color="#fffafb"/>
+    </linearGradient>
+    <linearGradient id="kb-rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity=".95"/>
+      <stop offset="1" stop-color="#b47686" stop-opacity=".65"/>
+    </linearGradient>
+    <filter id="kb-blur" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="7"/></filter>
+    <filter id="kb-soft" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="4"/></filter>
+  </defs>
+
+  <symbol id="i-shake" viewBox="0 0 24 24"><path d="M3 9l2.5 3L3 15M21 9l-2.5 3L21 15M8 6.5v11M12 4v16M16 6.5v11"/></symbol>
+  <symbol id="i-center" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2.5v4M12 17.5v4M2.5 12h4M17.5 12h4"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20.5 4v7h-7"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="i-mouse" viewBox="0 0 24 24"><path d="M5 3l14 7.2-6.2 2L10.6 19z"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3.5v11M7.5 10.5l4.5 4.5 4.5-4.5M4 20h16"/></symbol>
+  <symbol id="i-sound" viewBox="0 0 24 24"><path d="M4 9.5v5h4l5 4V5.5l-5 4z"/><path d="M16.5 8.8a4.6 4.6 0 0 1 0 6.4M19.2 6.2a8.4 8.4 0 0 1 0 11.6"/></symbol>
+  <symbol id="i-mute" viewBox="0 0 24 24"><path d="M4 9.5v5h4l5 4V5.5l-5 4z"/><path d="M17 9.5l5 5M22 9.5l-5 5"/></symbol>
+  <symbol id="i-full" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M3 6h9M18 6h3M3 12h3M12 12h9M3 18h12M21 18h0"/><circle cx="15" cy="6" r="2.2"/><circle cx="9" cy="12" r="2.2"/><circle cx="18" cy="18" r="2.2"/></symbol>
+  <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.4 9.6a2.7 2.7 0 1 1 3.8 2.4c-.8.4-1.2 1-1.2 1.8M12 17.2h.01"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9.5" rx="2.2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M5.3 18.7l1.6-1.6M17.1 6.9l1.6-1.6"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3.5l9.5 16.5h-19z"/><path d="M12 10v4.5M12 17.2h.01"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+</svg>
+
+<div class="app" id="app" data-phase="intro" data-mode="attract">
+
+  <!-- ───────────── top bar ───────────── -->
+  <header class="topbar">
+    <a class="brand" href="./" aria-label="Gaze-a-Sketch">
+      <svg class="brand-mark" viewBox="0 0 40 40" aria-hidden="true">
+        <rect width="40" height="40" rx="11" fill="#d42c1d"/>
+        <rect x="1.5" y="1.5" width="37" height="37" rx="9.5" fill="none" stroke="#ff9b86" stroke-opacity=".55" stroke-width="1.2"/>
+        <rect x="6.5" y="7.5" width="27" height="18" rx="3" fill="#d4d4d0"/>
+        <path d="M10.5 16.5c3.2-4.6 8.8-4.6 12 0-3.2 4.6-8.8 4.6-12 0z" fill="#fff" stroke="#2f2f35" stroke-width="1.4" stroke-linejoin="round"/>
+        <circle cx="16.5" cy="16.5" r="2.5" fill="#2f2f35"/>
+        <path d="M25 13.5l3 5-4 1.6 4 3" fill="none" stroke="#2f2f35" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+        <circle cx="10.5" cy="31.7" r="3.3" fill="#f9e3e8"/>
+        <circle cx="29.5" cy="31.7" r="3.3" fill="#f9e3e8"/>
+      </svg>
+      <span class="brand-name">Gaze-a-Sketch</span>
+    </a>
+    <div class="status" id="status" data-tone="idle" role="status" aria-live="polite">
+      <span class="status-dot" aria-hidden="true"></span>
+      <span id="statusText">Demo</span>
+    </div>
+  </header>
+
+  <!-- ───────────── left tool rail ───────────── -->
+  <nav class="rail rail-left" aria-label="Drawing tools">
+    <button class="tool primary" data-action="shake" data-dwell type="button" title="Shake the screen clean (E) — or hold your gaze here">
+      <svg class="ico" aria-hidden="true"><use href="#i-shake"/></svg><span>Shake</span>
+    </button>
+    <button class="tool" data-action="recenter" data-needs="eye" type="button" title="Fix drift: look at the center dot (R)">
+      <svg class="ico" aria-hidden="true"><use href="#i-center"/></svg><span>Re-center</span>
+    </button>
+    <button class="tool" data-action="calibrate" data-needs="eye" type="button" title="Run the 13-dot calibration again (C)">
+      <svg class="ico" aria-hidden="true"><use href="#i-refresh"/></svg><span>Calibrate</span>
+    </button>
+    <button class="tool" data-action="mode" type="button" title="Switch between eye tracking and mouse (M)">
+      <svg class="ico" aria-hidden="true"><use href="#i-eye"/></svg><span data-mode-label>Eyes</span>
+    </button>
+  </nav>
+
+  <!-- ───────────── the toy ───────────── -->
+  <main class="stage">
+    <div class="fit" id="fit">
+      <div class="device-frame" id="deviceFrame">
+        <div class="floor-shadow" aria-hidden="true"></div>
+        <div class="device" id="device">
+
+          <svg class="device-art" viewBox="0 0 1600 1080" aria-hidden="true" focusable="false">
+            <rect width="1600" height="1080" rx="66" fill="url(#g-body)"/>
+            <rect width="1600" height="1080" rx="66" fill="url(#g-sheen)"/>
+            <rect width="1600" height="1080" rx="66" fill="url(#g-vig)"/>
+            <rect width="1600" height="1080" rx="66" filter="url(#f-grain)" opacity=".7"/>
+            <rect x="3" y="3" width="1594" height="1074" rx="63" fill="none" stroke="url(#g-rim)" stroke-width="5"/>
+            <!-- recessed screen well -->
+            <rect x="92" y="61" width="1416" height="816" rx="32" fill="url(#g-lip)"/>
+            <rect x="103" y="72" width="1394" height="794" rx="25" fill="url(#g-well)"/>
+            <rect x="110" y="79" width="1380" height="780" rx="16" fill="#220604"/>
+            <!-- recessed eye-sensor window -->
+            <rect x="512" y="894" width="576" height="156" rx="30" fill="url(#g-lip)"/>
+            <rect x="523" y="905" width="554" height="134" rx="22" fill="url(#g-well)"/>
+            <rect x="530" y="912" width="540" height="120" rx="16" fill="#140e0d"/>
+          </svg>
+
+          <div class="plate" aria-hidden="true">
+            <span class="cap">Look</span>
+            <span class="script">Gaze A Sketch</span>
+            <span class="cap">Draw</span>
+          </div>
+
+          <div class="screen" id="screen" role="img" aria-label="The drawing screen. Your gaze moves the stylus and draws a continuous line.">
+            <canvas id="ink"></canvas>
+            <div class="grain"></div>
+            <div class="stylus" id="stylus"><i></i></div>
+            <div class="gaze-dot" id="gazeDot" hidden></div>
+            <div class="glass"></div>
+          </div>
+
+          <div class="eye-window" id="eyeWindow" data-state="off">
+            <canvas id="eyeStrip" width="768" height="160"></canvas>
+            <div class="eye-glass"></div>
+            <span class="led" aria-hidden="true"></span>
+            <span class="eye-caption" id="eyeCaption">camera off</span>
+          </div>
+
+          <div class="knob knob-left" aria-hidden="true">
+            <svg class="knob-base" viewBox="0 0 200 200">
+              <circle cx="100" cy="100" r="98" fill="url(#kb-boss)"/>
+              <circle cx="100" cy="100" r="97" fill="none" stroke="#5e0a04" stroke-opacity=".6" stroke-width="3"/>
+              <circle cx="100" cy="100" r="93" fill="none" stroke="#ffa28d" stroke-opacity=".4" stroke-width="2"/>
+              <ellipse cx="108" cy="118" rx="80" ry="78" fill="#2e0502" opacity=".45" filter="url(#kb-blur)"/>
+            </svg>
+            <svg class="knob-spin" viewBox="0 0 200 200">
+              <circle cx="100" cy="100" r="77" fill="url(#kb-face)"/>
+              <circle cx="100" cy="100" r="70.5" fill="none" stroke="#b9788a" stroke-opacity=".5" stroke-width="9" stroke-dasharray="4.4 8.54"/>
+              <circle cx="100" cy="100" r="62" fill="url(#kb-top)"/>
+              <circle cx="100" cy="100" r="40" fill="url(#kb-dish)"/>
+              <circle cx="100" cy="53" r="4.6" fill="#cf93a2"/>
+            </svg>
+            <svg class="knob-gloss" viewBox="0 0 200 200">
+              <ellipse cx="76" cy="68" rx="40" ry="22" fill="#fff" opacity=".6" transform="rotate(-35 76 68)" filter="url(#kb-soft)"/>
+              <circle cx="100" cy="100" r="77" fill="none" stroke="url(#kb-rim)" stroke-width="3"/>
+            </svg>
+          </div>
+          <div class="knob knob-right" aria-hidden="true">
+            <svg class="knob-base" viewBox="0 0 200 200">
+              <circle cx="100" cy="100" r="98" fill="url(#kb-boss)"/>
+              <circle cx="100" cy="100" r="97" fill="none" stroke="#5e0a04" stroke-opacity=".6" stroke-width="3"/>
+              <circle cx="100" cy="100" r="93" fill="none" stroke="#ffa28d" stroke-opacity=".4" stroke-width="2"/>
+              <ellipse cx="108" cy="118" rx="80" ry="78" fill="#2e0502" opacity=".45" filter="url(#kb-blur)"/>
+            </svg>
+            <svg class="knob-spin" viewBox="0 0 200 200">
+              <circle cx="100" cy="100" r="77" fill="url(#kb-face)"/>
+              <circle cx="100" cy="100" r="70.5" fill="none" stroke="#b9788a" stroke-opacity=".5" stroke-width="9" stroke-dasharray="4.4 8.54"/>
+              <circle cx="100" cy="100" r="62" fill="url(#kb-top)"/>
+              <circle cx="100" cy="100" r="40" fill="url(#kb-dish)"/>
+              <circle cx="100" cy="53" r="4.6" fill="#cf93a2"/>
+            </svg>
+            <svg class="knob-gloss" viewBox="0 0 200 200">
+              <ellipse cx="76" cy="68" rx="40" ry="22" fill="#fff" opacity=".6" transform="rotate(-35 76 68)" filter="url(#kb-soft)"/>
+              <circle cx="100" cy="100" r="77" fill="none" stroke="url(#kb-rim)" stroke-width="3"/>
+            </svg>
+          </div>
+        </div>
+      </div>
+    </div>
+    <p class="hint" id="hint" aria-live="polite"></p>
+  </main>
+
+  <!-- ───────────── right tool rail ───────────── -->
+  <nav class="rail rail-right" aria-label="More">
+    <button class="tool" data-action="save" type="button" title="Save your drawing as a PNG (S)">
+      <svg class="ico" aria-hidden="true"><use href="#i-download"/></svg><span>Save</span>
+    </button>
+    <button class="tool" data-action="sound" type="button" aria-pressed="false" title="Stylus and shake sounds (off by default)">
+      <svg class="ico" aria-hidden="true"><use href="#i-mute" data-sound-icon/></svg><span data-sound-label>Sound</span>
+    </button>
+    <button class="tool" data-action="fullscreen" type="button" title="Fullscreen (F)">
+      <svg class="ico" aria-hidden="true"><use href="#i-full"/></svg><span>Fullscreen</span>
+    </button>
+    <button class="tool" data-action="settings" type="button" title="Tune smoothing and line weight">
+      <svg class="ico" aria-hidden="true"><use href="#i-sliders"/></svg><span>Tune</span>
+    </button>
+    <button class="tool" data-action="help" type="button" title="How it works (?)">
+      <svg class="ico" aria-hidden="true"><use href="#i-help"/></svg><span>Help</span>
+    </button>
+  </nav>
+</div>
+
+<!-- ───────────── onboarding flow (one card at a time) ───────────── -->
+<section class="overlay" id="flow" aria-live="polite">
+
+  <div class="card intro-card" data-pane="intro" role="dialog" aria-labelledby="introTitle">
+    <p class="eyebrow">An Etch-A-Sketch you steer with your eyes</p>
+    <h1 id="introTitle">Draw with <em>your eyes</em>.</h1>
+    <p class="lede">Look around the screen and the stylus follows your gaze — one unbroken line, shake-to-erase, just like the classic toy.</p>
+    <div class="actions">
+      <button class="btn primary" id="startEye" type="button">
+        <svg class="ico" aria-hidden="true"><use href="#i-eye"/></svg> Start with eye tracking
+      </button>
+      <button class="btn ghost" id="startMouse" type="button">
+        <svg class="ico" aria-hidden="true"><use href="#i-mouse"/></svg> Try it with my mouse
+      </button>
+    </div>
+    <ul class="facts">
+      <li><svg class="ico" aria-hidden="true"><use href="#i-lock"/></svg><span><b>Private.</b> Your camera is processed inside this tab and never uploaded anywhere.</span></li>
+      <li><svg class="ico" aria-hidden="true"><use href="#i-sun"/></svg><span><b>Works best</b> on a laptop or desktop webcam, in good light, about an arm’s length away.</span></li>
+    </ul>
+  </div>
+
+  <div class="card" data-pane="loading" hidden role="dialog" aria-labelledby="loadTitle">
+    <h2 id="loadTitle">Waking up the eye tracker…</h2>
+    <p class="lede" id="loadText">Allow the camera when your browser asks. The tracking model (~18&nbsp;MB) downloads once and is cached.</p>
+    <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="loadBar"></i></div>
+  </div>
+
+  <div class="card wide" data-pane="camcheck" hidden role="dialog" aria-labelledby="camTitle">
+    <h2 id="camTitle">Let’s find your face</h2>
+    <div class="cam-preview">
+      <canvas id="camCanvas" width="640" height="360"></canvas>
+      <div class="oval" aria-hidden="true"></div>
+    </div>
+    <ul class="checks" id="checks">
+      <li data-check="face"><i></i>Face found</li>
+      <li data-check="light"><i></i>Good light</li>
+      <li data-check="dist"><i></i>Right distance</li>
+    </ul>
+    <p class="lede small" id="camHelp">Center your face in the oval. Sit about an arm’s length from the screen, with light on your face (not behind you).</p>
+    <div class="actions">
+      <button class="btn primary" id="camContinue" type="button" disabled>Continue to calibration</button>
+      <button class="btn ghost" id="camCancel" type="button">Use mouse instead</button>
+    </div>
+  </div>
+
+  <div class="card" data-pane="error" hidden role="alertdialog" aria-labelledby="errTitle" aria-describedby="errText">
+    <svg class="ico big warn" aria-hidden="true"><use href="#i-alert"/></svg>
+    <h2 id="errTitle">Something went wrong</h2>
+    <p class="lede" id="errText"></p>
+    <div class="actions">
+      <button class="btn primary" id="errRetry" type="button">Try again</button>
+      <button class="btn ghost" id="errMouse" type="button">Use mouse instead</button>
+    </div>
+  </div>
+</section>
+
+<!-- ───────────── calibration overlay ───────────── -->
+<section class="calib" id="calib" hidden aria-live="polite">
+  <div class="calib-top">
+    <p class="calib-title" id="calibTitle">Follow the dot with your eyes</p>
+    <p class="calib-sub" id="calibSub">Keep your head still · <span id="calibCount">1 / 13</span></p>
+  </div>
+  <div class="calib-dot" id="calibDot" aria-hidden="true">
+    <svg viewBox="0 0 64 64">
+      <circle class="track" cx="32" cy="32" r="26"/>
+      <circle class="prog" id="calibRing" cx="32" cy="32" r="26" pathLength="100"/>
+      <circle class="core" cx="32" cy="32" r="9"/>
+      <circle class="spark" cx="32" cy="32" r="3.2"/>
+    </svg>
+  </div>
+  <button class="btn ghost calib-cancel" id="calibCancel" type="button">Cancel (Esc)</button>
+</section>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<!-- ───────────── dialogs ───────────── -->
+<dialog id="settings" class="sheet" aria-labelledby="setTitle">
+  <form method="dialog">
+    <header><h2 id="setTitle">Tune</h2><button class="x" value="close" aria-label="Close"><svg class="ico"><use href="#i-close"/></svg></button></header>
+    <label class="field">
+      <span>Gaze smoothing <small id="smoothVal"></small></span>
+      <input type="range" id="smooth" min="0" max="100" step="1">
+      <span class="range-labels"><em>Snappy</em><em>Steady</em></span>
+    </label>
+    <label class="field">
+      <span>Line weight <small id="weightVal"></small></span>
+      <input type="range" id="weight" min="0" max="100" step="1">
+      <span class="range-labels"><em>Fine</em><em>Bold</em></span>
+    </label>
+    <label class="check"><input type="checkbox" id="showGaze"><span>Show the raw gaze dot <small>(handy for checking tracking accuracy)</small></span></label>
+    <label class="check"><input type="checkbox" id="showEyes" checked><span>Show my eyes in the sensor window <small>(turn off to hide the camera image)</small></span></label>
+  </form>
+</dialog>
+
+<dialog id="help" class="sheet wide" aria-labelledby="helpTitle">
+  <form method="dialog">
+    <header><h2 id="helpTitle">How it works</h2><button class="x" value="close" aria-label="Close"><svg class="ico"><use href="#i-close"/></svg></button></header>
+    <p>Your webcam finds your face and irises with an on-device model (<a href="https://ai.google.dev/edge/mediapipe/solutions/vision/face_landmarker" target="_blank" rel="noopener">MediaPipe Face Landmarker</a>). During calibration you look at 13 dots, which teaches a small model how <em>your</em> eye shape, screen and seating map to a spot on the screen. The stylus then follows that spot — and, like the real toy, the line never lifts.</p>
+    <h3>Tips for steadier lines</h3>
+    <ul>
+      <li>Light on your face, not behind you. Avoid strong reflections in glasses.</li>
+      <li>Sit about an arm’s length away and keep your head fairly still.</li>
+      <li>Stylus drifting? Look at the center and press <kbd>R</kbd>. Or look at a spot and <b>click it</b> — every click teaches the tracker.</li>
+      <li>Too jittery or too sluggish? Adjust <b>Tune → Gaze smoothing</b>.</li>
+    </ul>
+    <h3>Shake to erase</h3>
+    <p>Press <kbd>E</kbd>, click <b>Shake</b>, hold your gaze on the Shake button for a moment, or grab the red frame and fling it around.</p>
+    <h3>Shortcuts</h3>
+    <p class="keys"><kbd>E</kbd> shake · <kbd>R</kbd> re-center · <kbd>C</kbd> calibrate · <kbd>M</kbd> eyes/mouse · <kbd>S</kbd> save · <kbd>F</kbd> fullscreen · <kbd>Esc</kbd> cancel</p>
+    <h3>Privacy</h3>
+    <p>Everything runs in your browser. Camera frames are never recorded, stored or sent anywhere, and the site makes no network requests besides loading its own files.</p>
+    <p class="fine">An independent fan project, inspired by the classic Etch&nbsp;A&nbsp;Sketch® toy; not affiliated with or endorsed by its makers. Source on <a href="https://github.com/QC20/Gaze-a-Sketch" target="_blank" rel="noopener">GitHub</a>.</p>
+  </form>
+</dialog>
+
+<video id="cam" class="cam-source" playsinline muted autoplay></video>
+<noscript><p style="padding:2rem;font-family:sans-serif">Gaze-a-Sketch needs JavaScript to track your eyes and draw.</p></noscript>
+</body>
+</html>

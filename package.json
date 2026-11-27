@@ -1,0 +1,16 @@
+{
+  "name": "gaze-a-sketch",
+  "version": "1.0.0",
+  "description": "An Etch-A-Sketch-style drawing toy you steer with your eyes. Webcam eye tracking, entirely in your browser.",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/QC20/Gaze-a-Sketch.git"
+  },
+  "scripts": {
+    "start": "python3 -m http.server 8080",
+    "test": "node tests/core.test.mjs"
+  }
+}
