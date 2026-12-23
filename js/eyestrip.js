@@ -22,10 +22,11 @@ export class EyeStrip {
     this.set('off', 'camera off');
   }
 
-  /** @param {'off'|'ok'|'warn'|'busy'} state */
+  /** @param {'off'|'ok'|'warn'|'busy'|'peek'} state ('peek': the cartoon eyes draw on this canvas) */
   set(state, text) {
     this.root.dataset.state = state;
     this.caption.textContent = text;
+    if (state === 'peek') this.crop = null;
     if (state === 'off') {
       this.crop = null;
       this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
@@ -88,6 +89,14 @@ export class FacePreview {
     }
     ctx.drawImage(video, 0, 0, cv.width, cv.height);
     if (!frame.face) return;
+    // the whole face mesh, with a scan line sweeping over it: "it sees me"
+    const sweep = ((performance.now() / 1600) % 1) * cv.height;
+    const dot = Math.max(1.5, cv.width / 640);
+    for (const p of frame.lm) {
+      const near = Math.max(0, 1 - Math.abs(p.y * cv.height - sweep) / (cv.height * 0.09));
+      ctx.fillStyle = `rgba(150, 255, 210, ${0.28 + near * 0.72})`;
+      ctx.fillRect(p.x * cv.width - dot / 2, p.y * cv.height - dot / 2, dot * (1 + near), dot * (1 + near));
+    }
     ctx.strokeStyle = 'rgba(80, 255, 170, .9)';
     ctx.lineWidth = Math.max(2, cv.width / 400);
     for (const contour of EYE_CONTOURS) {

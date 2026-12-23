@@ -61,10 +61,15 @@ export function resample(pts, step = 0.004) {
 
 const join = (...parts) => parts.flat();
 
-/** Optional `dwells: [[x, y, seconds]]` = places the looker stares at for a moment (only used by the generator). */
+/**
+ * `level` 1 (easy) .. 3 (tricky) orders the challenges. Add new shapes at the END: the generator seeds
+ * each recording by position, so earlier ones stay identical.
+ * Optional `dwells: [[x, y, seconds]]` = places the looker stares at for a moment (only used by the generator).
+ */
 export const SHAPES = [
   {
     id: 'heart',
+    level: 1,
     title: 'Heart',
     build() {
       // classic parametric heart, started at the bottom point
@@ -80,6 +85,7 @@ export const SHAPES = [
   },
   {
     id: 'star',
+    level: 1,
     title: 'Star',
     build() {
       // a pentagram is a single self-crossing stroke
@@ -89,6 +95,7 @@ export const SHAPES = [
   },
   {
     id: 'house',
+    level: 2,
     title: 'House',
     build() {
       return join(
@@ -103,6 +110,7 @@ export const SHAPES = [
   },
   {
     id: 'spiral',
+    level: 1,
     title: 'Spiral',
     build() {
       // an Archimedean spiral, outward from the middle: pure smooth motion
@@ -117,6 +125,7 @@ export const SHAPES = [
   },
   {
     id: 'boat',
+    level: 2,
     title: 'Sailboat',
     build() {
       return join(
@@ -129,6 +138,7 @@ export const SHAPES = [
   },
   {
     id: 'tree',
+    level: 2,
     title: 'Tree',
     build() {
       // a puffy canopy (scalloped circle), then the trunk (its left edge retraced), then the ground
@@ -142,6 +152,7 @@ export const SHAPES = [
   },
   {
     id: 'fish',
+    level: 2,
     title: 'Fish',
     build() {
       return join(
@@ -157,6 +168,7 @@ export const SHAPES = [
   },
   {
     id: 'sun',
+    level: 2,
     title: 'Sun',
     build() {
       const rays = [];
@@ -171,6 +183,7 @@ export const SHAPES = [
   },
   {
     id: 'flower',
+    level: 3,
     title: 'Flower',
     build() {
       // centre first, then the scalloped five-petal head, then down the stem to a leaf
@@ -186,6 +199,63 @@ export const SHAPES = [
         head,
         smooth([[0, cy + 0.22], [0.03, 0.12], [-0.02, 0.27], [0, 0.4]]),
         smooth([[0, 0.32], [0.14, 0.22], [0.29, 0.25], [0.14, 0.35], [0, 0.32]]),
+      );
+    },
+  },
+  {
+    id: 'moon',
+    level: 1,
+    title: 'Moon',
+    build() {
+      // a crescent (two arcs that meet at both horns), then a hop out to a little star and back
+      const D = Math.PI / 180;
+      const star = [0, 2, 4, 1, 3, 0].map((k) => [0.33 + 0.1 * Math.cos(-Math.PI / 2 + (k * TAU) / 5), -0.2 + 0.1 * Math.sin(-Math.PI / 2 + (k * TAU) / 5)]);
+      return join(arc(-0.02, 0, 0.38, 0.38, -79.4 * D, -331 * D, 120), arc(0.15, -0.08, 0.31, 0.31, 58.5 * D, 251.2 * D, 90), star, [[0.05, -0.374]]);
+    },
+  },
+  {
+    id: 'cat',
+    level: 3,
+    title: 'Cat',
+    build() {
+      const eye = (cx) => arc(cx, -0.04, 0.045, 0.06, Math.PI / 2, Math.PI / 2 + TAU, 30);
+      return join(
+        // head and ears, anticlockwise from the chin
+        smooth([[0, 0.34], [-0.22, 0.29], [-0.34, 0.1], [-0.33, -0.12]]),
+        [[-0.31, -0.41], [-0.13, -0.25]],
+        smooth([[-0.13, -0.25], [0, -0.28], [0.13, -0.25]]),
+        [[0.31, -0.41], [0.33, -0.12]],
+        smooth([[0.33, -0.12], [0.34, 0.1], [0.22, 0.29], [0, 0.34]]),
+        // mouth, nose, eyes
+        [[0, 0.19]],
+        smooth([[0, 0.19], [-0.05, 0.24], [-0.11, 0.21]]),
+        smooth([[-0.11, 0.21], [-0.05, 0.24], [0, 0.19], [0.05, 0.24], [0.11, 0.21]]),
+        smooth([[0.11, 0.21], [0.05, 0.24], [0, 0.19]]),
+        [[0, 0.14], [-0.045, 0.09], [0.045, 0.09], [0, 0.14]],
+        eye(-0.14),
+        eye(0.14),
+        // whiskers
+        [[0.18, 0.11], [0.45, 0.06], [0.19, 0.13], [0.45, 0.2], [0.18, 0.15], [0, 0.14], [-0.18, 0.15], [-0.45, 0.2], [-0.19, 0.13], [-0.45, 0.06], [-0.18, 0.11]],
+      );
+    },
+  },
+  {
+    id: 'rocket',
+    level: 2,
+    title: 'Rocket',
+    build() {
+      return join(
+        [[-0.11, 0.2], [-0.11, -0.16]],
+        smooth([[-0.11, -0.16], [-0.08, -0.31], [0, -0.43]]),
+        smooth([[0, -0.43], [0.08, -0.31], [0.11, -0.16]]),
+        [[0.11, 0.2], [-0.11, 0.2]],
+        // fins
+        [[-0.11, 0.01], [-0.26, 0.25], [-0.11, 0.2], [0.11, 0.2], [0.26, 0.25], [0.11, 0.01]],
+        // window
+        [[0.065, -0.1]],
+        arc(0, -0.1, 0.065, 0.065, 0, TAU, 40),
+        // flame
+        [[0, 0.2], [-0.08, 0.2], [-0.055, 0.36], [-0.025, 0.28], [0, 0.45], [0.025, 0.28], [0.055, 0.36], [0.08, 0.2]],
       );
     },
   },

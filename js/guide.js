@@ -21,6 +21,12 @@ export class Guide {
     this.w = 1;
     this.h = 1;
     this.px = null; // Float32Array of x,y in px
+    this.night = false;
+  }
+
+  setNight(on) {
+    this.night = on;
+    this.redraw();
   }
 
   get active() {
@@ -76,8 +82,8 @@ export class Guide {
     c.lineJoin = 'round';
     // soft halo so the dotted line stays visible over any pen color
     for (const [style, width, dash] of [
-      ['rgba(255,255,255,.55)', lw * 2.6, [lw * 3.2, lw * 4.4]],
-      ['rgba(24,72,190,.62)', lw * 1.15, [lw * 3.2, lw * 4.4]],
+      [this.night ? 'rgba(0,0,0,.5)' : 'rgba(255,255,255,.55)', lw * 2.6, [lw * 3.2, lw * 4.4]],
+      [this.night ? 'rgba(150,175,255,.75)' : 'rgba(24,72,190,.62)', lw * 1.15, [lw * 3.2, lw * 4.4]],
     ]) {
       c.strokeStyle = style;
       c.lineWidth = width;

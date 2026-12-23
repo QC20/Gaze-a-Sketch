@@ -13,6 +13,7 @@
  * WebAssembly model in this tab. Nothing is uploaded.
  */
 import { extractFeatures } from './features.js';
+import { workerDetector, mainDetector, canUseWorker } from './detector.js';
 
 const BASE = new URL('../../vendor/mediapipe/', import.meta.url);
 const ASSET = {
@@ -58,7 +59,8 @@ export class GazeTracker {
   /** @param {HTMLVideoElement} video */
   constructor(video) {
     this.video = video;
-    this.landmarker = null;
+    this.detector = null;
+    this.busy = false; // a frame is being analysed; newer ones are dropped, never queued
     this.stream = null;
     this.running = false;
     this.listeners = new Set();
@@ -68,7 +70,6 @@ export class GazeTracker {
     this.H = 0;
     this.fps = 0;
     this.inferMs = 0;
-    this.delegate = null;
     this.errors = 0;
     this._lumaCanvas = null;
     this.hd = false; // ask the camera for 1080p (more pixels on the iris; heavier on slow machines)
@@ -77,7 +78,12 @@ export class GazeTracker {
   }
 
   get hasModel() {
-    return !!this.landmarker;
+    return !!this.detector;
+  }
+
+  /** 'worker' (off the main thread) or 'main'. */
+  get where() {
+    return this.detector?.where ?? null;
   }
 
   get hasCamera() {
@@ -95,47 +101,24 @@ export class GazeTracker {
 
   /** Download + initialise the model. `onProgress(0..1)`. Safe to call twice. */
   async loadModel(onProgress = () => {}) {
-    if (this.landmarker) return;
+    if (this.detector) return;
     if (this._loading) return this._loading;
     this._loading = (async () => {
       try {
         if (typeof WebAssembly !== 'object') throw new TrackerError('unsupported', 'WebAssembly is not available in this browser.');
         const got = { wasm: 0, model: 0 };
         const report = () => onProgress(Math.min(1, (got.wasm + got.model) / (SIZE.wasm + SIZE.model)));
-        const [wasmBlob, modelBlob, mod] = await Promise.all([
+        const [wasmBlob, modelBlob] = await Promise.all([
           fetchBlob(ASSET.wasm, 'application/wasm', (n) => ((got.wasm = n), report())),
           fetchBlob(ASSET.model, 'application/octet-stream', (n) => ((got.model = n), report())),
-          import(/* @vite-ignore */ ASSET.bundle),
         ]);
-        const modelBytes = await modelBlob.arrayBuffer();
-        const fileset = { wasmLoaderPath: ASSET.loader, wasmBinaryPath: URL.createObjectURL(wasmBlob) };
+        this._modelBytes = await modelBlob.arrayBuffer();
+        this._wasmUrl = URL.createObjectURL(wasmBlob);
 
-        const make = (this._make = (delegate) =>
-          mod.FaceLandmarker.createFromOptions(fileset, {
-            baseOptions: { modelAssetBuffer: new Uint8Array(modelBytes.slice(0)), delegate },
-            runningMode: 'VIDEO',
-            numFaces: 1,
-            outputFaceBlendshapes: true,
-            outputFacialTransformationMatrixes: true,
-            minFaceDetectionConfidence: 0.5,
-            minFacePresenceConfidence: 0.5,
-            minTrackingConfidence: 0.5,
-          }));
-
-        const forced = new URLSearchParams(location.search).get('delegate');
-        const order = forced === 'cpu' ? ['CPU'] : ['GPU', 'CPU'];
-        let lastErr;
-        for (const d of order) {
-          try {
-            this.landmarker = await make(d);
-            this.delegate = d;
-            break;
-          } catch (e) {
-            lastErr = e;
-            console.warn(`[gaze] ${d} delegate failed, trying next`, e);
-          }
-        }
-        if (!this.landmarker) throw lastErr;
+        const params = new URLSearchParams(location.search);
+        const delegates = params.get('delegate') === 'cpu' ? ['CPU'] : ['GPU', 'CPU'];
+        const places = params.get('worker') !== '0' && canUseWorker() ? [workerDetector, mainDetector] : [mainDetector];
+        this.detector = await this.createDetector(places, delegates);
         onProgress(1);
       } catch (e) {
         this._loading = null;
@@ -144,6 +127,22 @@ export class GazeTracker {
       }
     })();
     return this._loading;
+  }
+
+  /** The first place + delegate combination that starts. */
+  async createDetector(places, delegates) {
+    let lastErr;
+    for (const make of places) {
+      for (const d of delegates) {
+        try {
+          return await make(ASSET, this._wasmUrl, this._modelBytes, d);
+        } catch (e) {
+          lastErr = e;
+          console.warn(`[gaze] ${make.name} with the ${d} delegate failed, trying next`, e);
+        }
+      }
+    }
+    throw lastErr;
   }
 
   async startCamera({ hd = this.hd } = {}) {
@@ -197,7 +196,7 @@ export class GazeTracker {
   }
 
   start() {
-    if (this.running || !this.landmarker || !this.hasCamera) return;
+    if (this.running || !this.detector || !this.hasCamera) return;
     this.running = true;
     this.lastVideoTime = -1;
     // Same pattern as MediaPipe's own demos: poll on every animation frame and only run the
@@ -217,18 +216,19 @@ export class GazeTracker {
 
   process() {
     const v = this.video;
-    if (v.readyState < 2 || !v.videoWidth) return;
+    if (this.busy || v.readyState < 2 || !v.videoWidth) return;
     if (v.currentTime === this.lastVideoTime) return;
     this.lastVideoTime = v.currentTime;
     this.W = v.videoWidth;
     this.H = v.videoHeight;
 
-    // Slow computer? Inference blocks the main thread, which makes the whole page (and the pen) stutter.
-    // Measure it, and when the model eats more than ~1 frame of budget, only run it on every Nth camera
-    // frame so the UI keeps its frame rate. (Hysteresis stops it flapping.)
-    if (this.inferMs > 34) this.skipN = Math.min(4, Math.max(this.skipN, Math.ceil(this.inferMs / 30)));
-    else if (this.inferMs < 20 && this.skipN > 1) this.skipN--;
-    if (++this._frameN % this.skipN !== 0) return;
+    // On the main thread, inference blocks the page. On a slow computer, only run the model on every
+    // Nth camera frame so the pen keeps moving smoothly. (A worker never blocks, so it needs none of this.)
+    if (this.detector.where === 'main') {
+      if (this.inferMs > 34) this.skipN = Math.min(4, Math.max(this.skipN, Math.ceil(this.inferMs / 30)));
+      else if (this.inferMs < 20 && this.skipN > 1) this.skipN--;
+      if (++this._frameN % this.skipN !== 0) return;
+    } else this.skipN = 1;
 
     let ts = performance.now();
     if (ts <= this.lastTs) ts = this.lastTs + 1; // MediaPipe needs strictly increasing timestamps
@@ -236,20 +236,23 @@ export class GazeTracker {
     this.lastTs = ts;
     if (dt > 0 && dt < 500) this.fps += (1000 / dt - this.fps) * 0.1;
 
-    let res;
-    const t0 = performance.now();
-    try {
-      res = this.landmarker.detectForVideo(v, ts);
-    } catch (e) {
-      if (++this.errors === 1) console.warn('[gaze] detect failed', e);
-      // Some GPUs initialise fine and then fail on every frame: fall back to the CPU once.
-      if (this.errors === 8 && this.delegate === 'GPU') this.fallbackToCpu();
-      else if (this.errors === 60) this.emit({ t: ts / 1000, face: false, error: e });
-      return;
-    }
-    this.errors = 0;
-    this.inferMs += (performance.now() - t0 - this.inferMs) * 0.1;
-    this.handle(res, ts / 1000);
+    const detector = this.detector;
+    this.busy = true;
+    detector
+      .detect(v, ts)
+      .then(({ res, ms }) => {
+        this.errors = 0;
+        this.inferMs += (ms - this.inferMs) * 0.1;
+        if (this.running && detector === this.detector) this.handle(res, ts / 1000);
+      })
+      .catch((e) => {
+        if (!this.running || detector !== this.detector) return;
+        if (++this.errors === 1) console.warn('[gaze] detect failed', e);
+        // Some GPUs initialise fine and then fail on every frame: fall back to the CPU once.
+        if (this.errors === 8 && detector.delegate === 'GPU') this.fallbackToCpu();
+        else if (this.errors === 60) this.emit({ t: ts / 1000, face: false, error: e });
+      })
+      .finally(() => (this.busy = false));
   }
 
   async fallbackToCpu() {
@@ -257,15 +260,18 @@ export class GazeTracker {
     const was = this.running;
     this.running = false;
     try {
-      this.landmarker?.close?.();
-      this.landmarker = await this._make('CPU');
-      this.delegate = 'CPU';
+      this.detector?.close();
+      this.detector = await this.createDetector(this.where === 'worker' ? [workerDetector, mainDetector] : [mainDetector], ['CPU']);
       this.errors = 0;
     } catch (e) {
       this.emit({ t: performance.now() / 1000, face: false, error: e });
       return;
     }
     if (was) this.start();
+  }
+
+  get delegate() {
+    return this.detector?.delegate ?? null;
   }
 
   handle(res, t) {

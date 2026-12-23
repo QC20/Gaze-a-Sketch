@@ -4,15 +4,22 @@
  * Phases:  intro -> loading -> camcheck -> calibrating -> play
  * Modes:   eye | mouse   (the landing page "demo" is just the gallery replaying itself)
  *
+ * The "catch the stars" game and the trace challenges live in activities.js, sharing in share.js.
+ *
  * Input sources all produce a target point on the drawing screen (0..1). One render loop moves the
  * stylus toward it (js/stylus.js: lazy brush + smoothing + a speed cap, like knobs you can only turn
  * so fast), draws the line, spins the knobs, runs the shake physics and erases when the toy is shaken.
  * Gallery drawings are replayed through the same stylus/ink/knob path, so they look like the real thing.
  */
 import { Device } from './device.js';
-import { Ink, DEFAULT_COLOR } from './ink.js';
+import { Ink, DEFAULT_COLOR, nightTint, timeRange } from './ink.js';
 import { Guide } from './guide.js';
-import { Sound } from './audio.js';
+import { Sound, MODES as SOUND_MODES } from './audio.js';
+import { Fx } from './fx.js';
+import { Peek } from './peek.js';
+import { createStore } from './store.js';
+import { Activities } from './activities.js';
+import { ShareDialog, lapseMs } from './share.js';
 import { EyeStrip, FacePreview } from './eyestrip.js';
 import { GazeTracker, TrackerError } from './gaze/tracker.js';
 import { Calibrator } from './gaze/calibration.js';
@@ -22,7 +29,7 @@ import { HeadShakeDetector, WinkDetector } from './gaze/gestures.js';
 import { followStep, penConfig, lazyRadius, DEFAULT_SPEED, speedToSlider, sliderToSpeed } from './stylus.js';
 import { PALETTE, WEIGHTS } from './palette.js';
 import { EXAMPLES, FPS as EX_FPS } from './examples/data.js';
-import { guideFor } from './examples/paths.js';
+import { SHAPES } from './examples/paths.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -32,7 +39,9 @@ const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
 /* ───────────────────────── preferences ───────────────────────── */
 const PREF_KEY = 'gaze-a-sketch:v1';
 const prefs = {
-  sound: false,
+  sound: 'off', // 'off' | 'fx' | 'music'
+  theme: 'classic', // 'classic' | 'night'
+  sparkle: true,
   smooth: 0.78, // gaze smoothing 0 (snappy) .. 1 (steady)
   weight: 0.45,
   color: DEFAULT_COLOR,
@@ -49,6 +58,8 @@ const prefs = {
 try {
   const saved = JSON.parse(localStorage.getItem(PREF_KEY) || '{}');
   Object.assign(prefs, saved);
+  if (typeof prefs.sound === 'boolean') prefs.sound = prefs.sound ? 'fx' : 'off'; // older saves
+  if (!SOUND_MODES.includes(prefs.sound)) prefs.sound = 'off';
   prefs.speed = { ...DEFAULT_SPEED, ...(saved.speed ?? {}) };
 } catch {
   /* private mode etc. - fine */
@@ -109,6 +120,46 @@ const facePreview = new FacePreview(els.camCanvas);
 const filter = new OneEuro2D();
 const headShake = new HeadShakeDetector();
 const wink = new WinkDetector();
+const fx = new Fx($('#fx'), els.screen);
+const peek = new Peek($('#eyeStrip'));
+const store = createStore();
+const glow = $('#glow');
+const activities = new Activities({
+  ink,
+  guide,
+  fx,
+  sound,
+  store,
+  prefs,
+  result: $('#result'),
+  isEye: () => state.mode === 'eye',
+  clearScreen: async () => {
+    stopReplay(false);
+    stopOwnReplay();
+    if (ink.isEmpty) return;
+    await device.shake();
+    await sleep(250);
+  },
+  teach: (u, v) => {
+    if (state.mode !== 'eye' || !state.model?.ready || state.recent.length < 6) return;
+    const r = device.screenRect();
+    const s = clientToScreen(r.left + u * r.width, r.top + v * r.height);
+    if (state.model.addClickSample(state.recent.slice(-8), s.x, s.y, 0.6)) saveCalibration();
+  },
+  onChange: (was) => {
+    els.app.dataset.activity = activities.kind ?? '';
+    if (was === 'pop') {
+      ink.penUp();
+      state.jumpNext = true;
+    }
+    refreshChrome();
+  },
+  onProgress: () => {
+    const el = els.chips.querySelector('[data-progress]');
+    if (el) el.textContent = activities.progress();
+  },
+});
+const share = new ShareDialog({ dialog: $('#share'), ink, toast: (m, ms) => toast(m, ms), onReplay: () => startOwnReplay() });
 
 // A tap (press + release without moving) on the knobs: the device's drag handler captures the pointer, so
 // the browser's own click event never reaches the knob.
@@ -120,6 +171,7 @@ device.onTap = (target) => {
 device.onLayout(() => {
   ink.resize();
   guide.resize();
+  fx.resize();
   if (state.calibTarget) calibUI.dot(...state.calibTarget);
   if (!els.penPop.hidden) positionPenPop();
 });
@@ -138,7 +190,8 @@ const state = {
   calibTarget: null,
   abort: null,
   cameraOn: false,
-  stableOk: 0,
+  okSince: 0, // camera check: when everything last became good
+  camFrame: null, // latest detection, drawn over the live preview
   frameCount: 0,
   luma: 128,
   // render-loop state
@@ -153,7 +206,16 @@ const state = {
   penToggle: false, // lifted by a wink
   spaceHeld: false,
   winking: false,
-  undo: null, // strokes before the last shake
+  undo: null, // the user's strokes before the last shake
+  flick: null, // everything on screen before the last shake (restored if it was too weak to erase)
+  ownReplay: null, // time-lapse of your own drawing playing on the toy
+  stored: null, // calibration remembered from an earlier visit
+  restored: false, // has the remembered drawing been put back? (never save before that)
+  savedVersion: 0,
+  saveTimer: 0,
+  glowVersion: -1,
+  startToken: 0,
+  pointerAt: -1e9,
   jumpNext: false, // after a replay: hop to the live input with the pen up (no connecting line)
   // hints
   playSince: 0,
@@ -238,8 +300,11 @@ function tips() {
       : 'Move your mouse over the screen to draw. <b>Drag the red frame</b> to shake it clean.',
   ];
   if (eye) list.push('Stare at the <b>left knob</b> for a moment to change color — the <b>right knob</b> changes line weight.');
+  list.push(eye ? 'Press <b>Stars</b> to catch stars just by looking at them.' : 'Press <b>Stars</b> to try the star-catching game.');
+  list.push('Made something? <b>Share</b> turns it into a time-lapse video.');
+  list.push('<b>Pen → Night glow</b> turns the lights off. <b>Sound → Music</b> lets you play notes as you draw.');
   list.push('Pen too jumpy or too slow? Open <b>Pen</b> and set the speed (<kbd>[</kbd> <kbd>]</kbd> nudge it).');
-  list.push('Open the <b>Gallery</b> and press <b>Trace</b>: a dotted outline appears and the pen is gently pulled along it.');
+  list.push('Open the <b>Gallery</b> and press <b>Trace</b>: follow the dotted outline and get a score.');
   if (eye && prefs.gestures) {
     list.push(`<b>Shake your head</b> to wipe the screen — <kbd>${isMac ? '⌘' : 'Ctrl'}</kbd>+<kbd>Z</kbd> brings it back.`);
     list.push('<b>Wink</b> (or hold <kbd>Space</kbd>) to lift the pen and move without drawing.');
@@ -277,12 +342,19 @@ function refreshChrome() {
   }
   if (phase === 'play' && mode === 'eye') eyeStrip.set(faceLost ? 'warn' : 'ok', faceLost ? 'no face' : 'tracking');
   else if (state.cameraOn) eyeStrip.set('busy', phase === 'calibrating' ? 'calibrating' : 'looking…');
-  else eyeStrip.set('off', phase === 'loading' ? 'loading' : 'camera off');
+  else if (phase === 'loading') eyeStrip.set('off', 'loading');
+  else eyeStrip.set('peek', ''); // the camera is off: cartoon eyes
+  if (phase === 'play' && !faceLost) {
+    if (activities.kind === 'pop') setHint(mode === 'eye' ? '<b>Look at the star</b> and hold your gaze until the ring closes.' : '<b>Point at the star</b> and hold until the ring closes.');
+    else if (activities.kind === 'trace') {
+      setHint(activities.trace.armed ? 'Follow the dotted line. Press <b>Done</b> whenever you are happy.' : 'Put the pen on the <b>green dot</b> to start.');
+    }
+  }
   refreshChips();
 }
 
 function rotateTips(now) {
-  if (state.phase !== 'play' || state.faceLost || replay.ex || !els.penPop.hidden) return;
+  if (state.phase !== 'play' || state.faceLost || replay.ex || activities.kind || !els.penPop.hidden) return;
   const list = tips();
   const idx = Math.floor((now - state.playSince) / 13000) % list.length;
   if (idx !== state.tipIdx) {
@@ -292,16 +364,26 @@ function rotateTips(now) {
 }
 
 /* ───────────────────────── chips (tracing, pen up, replay) ───────────────────────── */
-const chip = (cls, html, action, label) =>
-  `<span class="chip ${cls}">${html}<button type="button" data-action="${action}" aria-label="${label}" title="${label}"><svg class="ico" aria-hidden="true"><use href="#i-close"/></svg></button></span>`;
+const chip = (cls, html, action, label, extra = '') =>
+  `<span class="chip ${cls}">${html}${extra}<button type="button" data-action="${action}" aria-label="${label}" title="${label}"><svg class="ico" aria-hidden="true"><use href="#i-close"/></svg></button></span>`;
 
 function refreshChips() {
   const list = [];
   if (replay.ex && state.phase !== 'intro') list.push(chip('accent', `Watching <b>${replay.ex.title}</b> · <kbd>Esc</kbd> to stop`, 'stop-replay', 'Stop watching'));
-  if (guide.active) list.push(chip('accent', `Tracing <b>${guide.title}</b>`, 'clear-guide', 'Remove the guide'));
+  if (state.ownReplay) list.push(chip('accent', 'Replaying <b>your drawing</b>', 'stop-own-replay', 'Stop the replay'));
+  if (activities.kind === 'pop') list.push(chip('accent', 'Stars <b data-progress></b>', 'ch-stop', 'Skip the stars'));
+  if (activities.kind === 'trace') {
+    const done = activities.trace.armed ? '<button type="button" class="word" data-action="ch-finish">Done</button>' : '';
+    list.push(chip('accent', `Tracing <b>${activities.trace.title}</b> · <span data-progress></span>`, 'ch-stop', 'Stop tracing', done));
+  }
   if (state.phase === 'play' && state.penToggle) list.push(chip('', 'Pen up — wink to put it down', 'pen-down', 'Put the pen down'));
   const html = list.join('');
-  if (els.chips.innerHTML !== html) els.chips.innerHTML = html;
+  if (els.chips.dataset.html !== html) {
+    els.chips.dataset.html = html;
+    els.chips.innerHTML = html;
+  }
+  const progress = els.chips.querySelector('[data-progress]');
+  if (progress) progress.textContent = activities.progress();
   els.app.dataset.penup = String(state.phase === 'play' && lifted());
   $('#assistField')?.classList.toggle('dim', !guide.active);
 }
@@ -437,6 +519,30 @@ function setAssist(v) {
   savePrefs();
 }
 
+function setTheme(theme) {
+  prefs.theme = theme === 'night' ? 'night' : 'classic';
+  const night = prefs.theme === 'night';
+  els.screen.dataset.theme = prefs.theme;
+  document.body.dataset.theme = prefs.theme;
+  $('meta[name="theme-color"]').content = night ? '#191420' : '#f3ebdd';
+  ink.setNight(night);
+  guide.setNight(night);
+  for (const b of document.querySelectorAll('#themeSeg button')) b.setAttribute('aria-checked', String(b.dataset.themeChoice === prefs.theme));
+  savePrefs();
+}
+
+/** The night screen's neon halo: a tiny copy of the ink, blurred by CSS. */
+function syncGlow() {
+  if (prefs.theme !== 'night' || ink.version === state.glowVersion) return;
+  state.glowVersion = ink.version;
+  const w = Math.max(1, Math.round(ink.canvas.width / 4));
+  const h = Math.max(1, Math.round(ink.canvas.height / 4));
+  if (glow.width !== w || glow.height !== h) Object.assign(glow, { width: w, height: h });
+  const g = glow.getContext('2d');
+  g.clearRect(0, 0, w, h);
+  g.drawImage(ink.canvas, 0, 0, w, h);
+}
+
 function positionPenPop() {
   const pop = els.penPop;
   const r = els.penBtn.getBoundingClientRect();
@@ -466,18 +572,53 @@ function togglePenPop(force) {
 
 /* ───────────────────────── trace guide ───────────────────────── */
 function traceExample(id) {
-  const ex = EXAMPLES.find((e) => e.id === id);
-  if (!ex) return;
-  stopReplay(false);
-  guide.set(ex.id, ex.title, guideFor(ex.id));
-  if (prefs.assist < 0.05) setAssist(0.6);
-  refreshChips();
-  toast(`Tracing the ${ex.title}: follow the dotted line from the green dot. The pen is gently pulled along it.`, 5200);
+  if (state.phase !== 'play') return;
+  if (prefs.assist < 0.05) toast('The magnet is off — every wobble is yours. Good luck!', 3200);
+  activities.startTrace(id);
 }
 
-function clearGuide() {
-  guide.clear();
+/* ───────────────────────── your own time-lapse, on the toy ───────────────────────── */
+function startOwnReplay() {
+  if (state.phase !== 'play' || ink.isEmpty) return;
+  activities.stop();
+  stopReplay(false);
+  const [from, to] = timeRange(ink.strokes);
+  state.ownReplay = { t0: performance.now(), from, to, ms: lapseMs(to - from) };
+  ink.penUp();
   refreshChips();
+}
+
+function stopOwnReplay() {
+  if (!state.ownReplay) return;
+  state.ownReplay = null;
+  ink.redraw();
+  ink.penUp();
+  state.jumpNext = true;
+  refreshChips();
+}
+
+/* ───────────────────────── remembering things between visits ───────────────────────── */
+const screenKey = () => `${screen.width}x${screen.height}`;
+
+function saveCalibration() {
+  if (state.model?.ready) store.saveCalibration(state.model, screenKey());
+}
+
+function saveDrawing() {
+  clearTimeout(state.saveTimer);
+  state.saveTimer = 0;
+  // not before the old drawing is back, and not while a gallery example is on the screen
+  if (!state.restored || replay.ex || state.dissolving) return;
+  store.saveDrawing(ink.snapshot());
+}
+
+function restoreDrawing() {
+  if (state.restored) return;
+  state.restored = true;
+  const saved = store.loadDrawing();
+  if (!saved.length || !ink.isEmpty) return;
+  ink.restore(saved);
+  toast('Your last drawing is still here.', 5200, { label: 'Start fresh', fn: doShake });
 }
 
 /* ───────────────────────── replay (gallery + landing demo) ───────────────────────── */
@@ -488,6 +629,7 @@ function playReplay(ex, { speed = 1, attract = false } = {}) {
   return new Promise((resolve) => {
     Object.assign(replay, { ex, t0: performance.now(), speed, resolve, attract });
     replay.saved = { color: prefs.color, rainbow: prefs.rainbow };
+    ink.source = 'demo';
     ink.setColor(ex.color);
     ink.penUp();
     const p0 = replayPos(replay.t0 + 1) ?? [ex.frames[0] / 1000, ex.frames[1] / 1000];
@@ -535,6 +677,8 @@ async function startAttract() {
 async function watchExample(id) {
   const ex = EXAMPLES.find((e) => e.id === id);
   if (!ex || state.phase !== 'play') return;
+  activities.stop();
+  saveDrawing();
   if (!ink.isEmpty) await doShake(); // makes room (Undo brings your drawing back)
   await sleep(250);
   toast(`Watching the ${ex.title} — a simulated eye-drawing. Esc to stop.`, 2600);
@@ -553,7 +697,7 @@ function replayPos(now) {
   const u = lerp(f[i * 2], f[i * 2 + 2], t) / 1000;
   const v = lerp(f[i * 2 + 1], f[i * 2 + 3], t) / 1000;
   // On wide screens the intro card sits on the left, so the landing demo draws in the right-hand part of the toy.
-  if (replay.attract && innerWidth >= 1180) return [0.67 + (u - 0.5) * 0.8, 0.5 + (v - 0.5) * 0.88];
+  if (replay.attract && innerWidth >= 1180) return [0.75 + (u - 0.5) * 0.7, 0.5 + (v - 0.5) * 0.7];
   return [u, v];
 }
 
@@ -581,25 +725,34 @@ function drawThumb(canvas, ex) {
 }
 
 function buildGallery() {
-  if (galleryBuilt) return;
-  galleryBuilt = true;
   const grid = $('#galGrid');
-  for (const ex of EXAMPLES) {
-    const card = document.createElement('article');
-    card.className = 'gal-card';
-    card.innerHTML = `<canvas width="480" height="270" role="img" aria-label="${ex.title}, drawn in one line"></canvas><h3>${ex.title}</h3>
-      <div class="gal-actions"><button type="button" class="btn sm" data-watch="${ex.id}">Watch</button><button type="button" class="btn sm ghost" data-trace="${ex.id}">Trace</button></div>`;
-    drawThumb(card.querySelector('canvas'), ex);
-    grid.appendChild(card);
+  if (!galleryBuilt) {
+    galleryBuilt = true;
+    const levels = new Map(SHAPES.map((sh) => [sh.id, sh.level]));
+    for (const ex of [...EXAMPLES].sort((a, b) => levels.get(a.id) - levels.get(b.id))) {
+      const card = document.createElement('article');
+      card.className = 'gal-card';
+      card.innerHTML = `<canvas width="480" height="270" role="img" aria-label="${ex.title}, drawn in one line"></canvas><header><h3>${ex.title}</h3><span class="best" data-best="${ex.id}"></span></header>
+        <div class="gal-actions"><button type="button" class="btn sm" data-watch="${ex.id}">Watch</button><button type="button" class="btn sm ghost" data-trace="${ex.id}">Trace</button></div>`;
+      drawThumb(card.querySelector('canvas'), ex);
+      grid.appendChild(card);
+    }
+    grid.addEventListener('click', (e) => {
+      const w = e.target.closest('[data-watch]');
+      const t = e.target.closest('[data-trace]');
+      if (!w && !t) return;
+      $('#gallery').close();
+      if (w) watchExample(w.dataset.watch);
+      else traceExample(t.dataset.trace);
+    });
   }
-  grid.addEventListener('click', (e) => {
-    const w = e.target.closest('[data-watch]');
-    const t = e.target.closest('[data-trace]');
-    if (!w && !t) return;
-    $('#gallery').close();
-    if (w) watchExample(w.dataset.watch);
-    else traceExample(t.dataset.trace);
-  });
+  const bests = store.bests();
+  for (const el of grid.querySelectorAll('[data-best]')) {
+    const best = bests[`trace:${el.dataset.best}`];
+    const level = SHAPES.find((sh) => sh.id === el.dataset.best).level;
+    el.classList.toggle('none', !best);
+    el.textContent = best ? `${'★'.repeat(best.stars)}${'☆'.repeat(3 - best.stars)} ${best.score}%` : ['Easy', 'Medium', 'Tricky'][level - 1];
+  }
 }
 
 /* ───────────────────────── drawing loop ───────────────────────── */
@@ -620,7 +773,8 @@ function targetUV(rect) {
   if (state.phase !== 'play' || replay.ex) return null;
   if (state.mode === 'mouse') {
     const p = state.pointer;
-    if (!p) return null;
+    // over the toolbar or off the toy: the pen waits, so reaching for a button doesn't scribble on your drawing
+    if (!p || isOutside(p.x, p.y, rect)) return null;
     return [clamp((p.x - rect.left) / rect.width, 0, 1), clamp((p.y - rect.top) / rect.height, 0, 1)];
   }
   if (state.mode === 'eye' && state.gazeScreen && !state.faceLost) {
@@ -634,6 +788,14 @@ function targetUV(rect) {
   return null;
 }
 
+/** Where the player is looking (eyes) or pointing (mouse) on the screen, for the star game. */
+function lookUV(rect) {
+  if (state.phase !== 'play') return null;
+  let p = state.pointer;
+  if (state.mode === 'eye') p = state.gazeScreen && !state.faceLost ? screenToClient(state.gazeScreen.x, state.gazeScreen.y) : null;
+  return p ? [(p.x - rect.left) / rect.width, (p.y - rect.top) / rect.height] : null;
+}
+
 const dwell = { el: null, t: 0, fired: false };
 const DWELL_SECONDS = 1.4;
 
@@ -642,6 +804,7 @@ function updateDwell(dt) {
   if (state.phase === 'play' && state.mode === 'eye' && !state.faceLost && state.gazeScreen) {
     const c = screenToClient(state.gazeScreen.x, state.gazeScreen.y);
     el = document.elementFromPoint(c.x, c.y)?.closest?.('[data-dwell]') ?? null;
+    if (el && activities.dwellBlocked(el)) el = null;
   }
   if (el !== dwell.el) {
     dwell.el?.style.setProperty('--dwell', 0);
@@ -663,7 +826,11 @@ function applyMove(du, dv, W, H, canDraw) {
   const st = state.stylus;
   if (canDraw) {
     if (lifted()) ink.penUp();
-    else ink.lineTo(st.u, st.v);
+    else if (Math.abs(du * W) + Math.abs(dv * H) > 0.02) { // a resting pen leaves no dots
+      ink.source = replay.ex ? 'demo' : speedMode();
+      ink.lineTo(st.u, st.v);
+      if (!replay.ex) activities.onDraw((st.u - du) * W, (st.v - dv) * H, st.u * W, st.v * H);
+    }
   }
   // knobs: left = horizontal, right = vertical; same px-per-turn on both
   const degPerPx = (360 * KNOB_TURNS) / W;
@@ -684,7 +851,11 @@ function frame(now) {
     if (!state.dissolving) {
       state.dissolving = true;
       state.fadeAcc = 0;
-      if (!ink.isEmpty && state.phase !== 'intro') state.undo = ink.snapshot();
+      stopOwnReplay();
+      state.flick = ink.strokes.slice();
+      const mine = ink.snapshot();
+      if (mine.length && state.phase !== 'intro') state.undo = mine;
+      activities.onShake();
       ink.beginDissolve();
       if (state.phase !== 'intro') stopReplay(false);
     }
@@ -696,23 +867,42 @@ function frame(now) {
     state.dissolving = false;
     if (state.fadeAcc > 1) {
       ink.clear(); // shaken properly -> wipe the last specks
-      if (state.undo && state.phase !== 'intro') toast('Screen cleared.', 7000, { label: 'Undo', fn: undoShake });
-    } else if (state.undo) {
-      ink.restore(state.undo); // just a flick: nothing was really erased, so bring the crisp lines back
+      if (state.undo && state.phase !== 'intro' && !activities.kind) toast('Screen cleared.', 7000, { label: 'Undo', fn: undoShake });
+    } else if (state.flick?.length) {
+      ink.restore(state.flick); // just a flick: nothing was really erased, so bring the crisp lines back
       state.undo = null;
     }
+    state.flick = null;
   }
+
+  // the live preview runs on its own clock, so it shows even while the model is still warming up
+  if (state.phase === 'camcheck') facePreview.update(state.camFrame ?? { face: false }, els.video);
 
   /* stylus */
   const rect = device.screenRect();
   const W = ink.w;
   const H = ink.h;
   const st = state.stylus;
-  const canDraw = !state.dissolving && !shaking;
+  const canDraw = !state.dissolving && !shaking && activities.canDraw;
   const mode = speedMode();
   const eyePlay = state.phase === 'play' && state.mode === 'eye';
 
-  if (replay.ex) {
+  if (state.ownReplay) {
+    const r = state.ownReplay;
+    const k = (now - r.t0) / r.ms;
+    if (k >= 1) stopOwnReplay();
+    else {
+      const tip = ink.paintUpTo(r.from + (r.to - r.from) * k);
+      if (tip) {
+        const du = tip[0] - st.u;
+        const dv = tip[1] - st.v;
+        st.u = tip[0];
+        st.v = tip[1];
+        st.speed += (Math.hypot(du * W, dv * H) / dt - st.speed) * 0.2;
+        applyMove(du, dv, W, H, false);
+      }
+    }
+  } else if (replay.ex) {
     const pos = replayPos(now);
     if (!pos) stopReplay(true);
     else {
@@ -721,11 +911,11 @@ function frame(now) {
       st.u = pos[0];
       st.v = pos[1];
       st.speed += (Math.hypot(du * W, dv * H) / dt - st.speed) * 0.2;
-      applyMove(du, dv, W, H, canDraw);
+      applyMove(du, dv, W, H, !state.dissolving && !shaking);
     }
   } else {
     let tgt = state.phase === 'calibrating' ? null : targetUV(rect);
-    if (tgt && ((eyePlay && st.hold > 0.4) || state.jumpNext)) {
+    if (tgt && (st.hold > 0.4 || state.jumpNext)) {
       // Back after looking away (or after a replay): jump to the new spot with the pen up, so no long connecting line.
       state.jumpNext = false;
       const degPerPx = (360 * KNOB_TURNS) / W;
@@ -735,7 +925,7 @@ function frame(now) {
       st.v = tgt[1];
       ink.penUp();
     }
-    st.hold = tgt || !eyePlay ? 0 : st.hold + dt;
+    st.hold = tgt ? 0 : st.hold + dt;
     const away = eyePlay && !state.faceLost && st.hold > 0.15;
     if (away !== state.away) {
       state.away = away;
@@ -772,7 +962,29 @@ function frame(now) {
   }
 
   updateDwell(dt);
+  if (state.phase === 'play' && !shaking) activities.update(dt, st, lookUV(rect));
+
+  const inking = state.phase === 'play' && canDraw && !lifted() && !state.ownReplay && st.speed > 25;
+  if (inking && prefs.sparkle && Math.random() < dt * 24) {
+    const c = ink.currentColor;
+    fx.sparkle(st.u * W, st.v * H, ink.night ? nightTint(c) : c === DEFAULT_COLOR ? '#f5b301' : c); // dark sparkles look like smudges
+  }
+  fx.frame(dt, activities.game ? (c) => activities.game.draw(c, W, H, now) : null);
+  syncGlow();
+
+  if (!state.cameraOn && state.phase !== 'loading') {
+    // the toy watches your pointer, or its own pen when the pointer rests
+    const watch = now - state.pointerAt < 2500 && state.pointer ? state.pointer : { x: rect.left + st.u * rect.width, y: rect.top + st.v * rect.height };
+    peek.draw(now, dt, watch);
+  }
+
   sound.update(st.speed, device.speed);
+  if (inking) sound.melody(st.u, st.v, st.speed, now);
+
+  if (ink.version !== state.savedVersion && state.restored && !state.saveTimer) {
+    state.savedVersion = ink.version;
+    state.saveTimer = setTimeout(saveDrawing, 1500);
+  }
   rotateTips(now);
 }
 
@@ -784,19 +996,42 @@ function act(name) {
     case 'gallery': return openGallery();
     case 'next-color': return nextColor();
     case 'next-weight': return nextWeight();
-    case 'clear-guide': return clearGuide();
+    case 'play': return playStars();
+    case 'ch-again': return activities.again();
+    case 'ch-next': return activities.next();
+    case 'ch-close': return activities.stop();
+    case 'ch-stop': return activities.stop();
+    case 'ch-finish': return activities.finishTrace();
+    case 'stop-own-replay': return stopOwnReplay();
     case 'stop-replay': return stopReplay(false);
     case 'pen-down': return setPenToggle(false);
     case 'recenter': return doRecenter();
     case 'calibrate': return runCalibration();
     case 'mode': return toggleMode();
-    case 'save': return doSave();
-    case 'sound': return toggleSound();
+    case 'share': return openShare();
+    case 'sound': return cycleSound();
     case 'fullscreen': return toggleFullscreen();
     case 'settings': return openSettings();
     case 'help': return $('#help').showModal();
     default: return undefined;
   }
+}
+
+function playStars() {
+  if (state.phase !== 'play') return;
+  togglePenPop(false);
+  stopReplay(false);
+  stopOwnReplay();
+  activities.startPop();
+}
+
+function openShare() {
+  if (state.phase !== 'play') return undefined;
+  if (ink.isEmpty) return toast('Nothing to share yet — draw something first!');
+  togglePenPop(false);
+  stopOwnReplay();
+  activities.el.hidden = true;
+  return share.open();
 }
 
 function openGallery() {
@@ -808,8 +1043,9 @@ function openGallery() {
 
 function openSettings() {
   const t = tracker;
+  $('#forgetCal').hidden = !store.loadCalibration(screenKey());
   $('#perfInfo').textContent = t.hasModel
-    ? `Tracking: ${t.delegate ?? '—'} · ${t.fps ? t.fps.toFixed(0) : '—'} fps · ${t.inferMs ? t.inferMs.toFixed(0) : '—'} ms/frame${t.skipN > 1 ? ` · adaptive: every ${t.skipN}th frame (slow computer detected)` : ''}`
+    ? `Tracking: ${t.delegate ?? '—'}${t.where === 'worker' ? ' in a background thread' : ''} · ${t.fps ? t.fps.toFixed(0) : '—'} fps · ${t.inferMs ? t.inferMs.toFixed(0) : '—'} ms/frame${t.skipN > 1 ? ` · adaptive: every ${t.skipN}th frame (slow computer detected)` : ''}`
     : 'Tracking stats appear here once eye tracking is running. On slower computers it automatically skips frames to keep the page smooth.';
   $('#settings').showModal();
 }
@@ -821,7 +1057,9 @@ function setPenToggle(v) {
 
 function doShake() {
   if (state.phase === 'calibrating') return undefined;
+  if (activities.kind === 'pop') activities.stop();
   stopReplay(false);
+  stopOwnReplay();
   return device.shake();
 }
 
@@ -833,32 +1071,26 @@ function undoShake() {
   toast('Brought your drawing back.', 1600);
 }
 
-async function doSave() {
-  if (ink.isEmpty) return toast('Nothing to save yet — draw something first!');
-  const blob = await ink.exportPNG();
-  const a = document.createElement('a');
-  const d = new Date();
-  const p = (n) => String(n).padStart(2, '0');
-  a.download = `gaze-a-sketch-${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}.png`;
-  a.href = URL.createObjectURL(blob);
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
-  toast('Saved your drawing.', 1800);
+function syncSoundUI() {
+  const btn = $('[data-action="sound"]');
+  btn.setAttribute('aria-pressed', String(sound.enabled));
+  btn.querySelector('use').setAttribute('href', { off: '#i-mute', fx: '#i-sound', music: '#i-music' }[sound.mode]);
+  btn.querySelector('[data-sound-label]').textContent = { off: 'Sound', fx: 'Sounds', music: 'Music' }[sound.mode];
 }
 
-async function toggleSound(force) {
-  const on = force ?? !sound.enabled;
-  if (on) {
-    if (!(await sound.enable())) return toast('Sound isn’t available in this browser.');
-  } else {
-    sound.disable();
-  }
-  prefs.sound = on;
+async function setSound(mode) {
+  if (mode === 'off') sound.disable();
+  else if (!(await sound.enable(mode))) return toast('Sound isn’t available in this browser.');
+  prefs.sound = mode;
   savePrefs();
-  const btn = $('[data-action="sound"]');
-  btn.setAttribute('aria-pressed', String(on));
-  btn.querySelector('use').setAttribute('href', on ? '#i-sound' : '#i-mute');
-  btn.querySelector('[data-sound-label]').textContent = on ? 'Sound on' : 'Sound';
+  return syncSoundUI();
+}
+
+/** Off → stylus sounds → music played by your eyes. */
+async function cycleSound() {
+  const next = SOUND_MODES[(SOUND_MODES.indexOf(sound.mode) + 1) % SOUND_MODES.length];
+  await setSound(next);
+  if (next === 'music') toast('Music: draw to play. Higher up is a higher note.', 2600);
 }
 
 function toggleFullscreen() {
@@ -877,8 +1109,11 @@ function toggleMode() {
 
 /* ───────────────────────── mouse mode ───────────────────────── */
 async function useMouse() {
-  if (prefs.sound && !sound.enabled) toggleSound(true);
+  if (prefs.sound !== 'off' && !sound.enabled) setSound(prefs.sound);
+  state.startToken++;
   state.abort?.abort();
+  activities.stop();
+  stopOwnReplay();
   tracker.stopCamera();
   state.cameraOn = false;
   state.faceLost = false;
@@ -887,31 +1122,51 @@ async function useMouse() {
   hideFlow();
   setMode('mouse');
   setPhase('play');
-  if (wasIntro) device.shake(); // wipe the demo drawing
   toast('Mouse mode — move over the screen to draw.', 2200);
+  if (wasIntro && !state.restored && store.loadDrawing().length) {
+    stopReplay(false);
+    ink.clear();
+    restoreDrawing();
+  } else {
+    if (wasIntro) await device.shake(); // wipe the demo drawing
+    await sleep(200);
+    restoreDrawing();
+  }
 }
 
 /* ───────────────────────── eye mode: onboarding ───────────────────────── */
 async function startEye() {
-  if (prefs.sound && !sound.enabled) toggleSound(true); // a click is the user gesture browsers require
+  if (prefs.sound !== 'off' && !sound.enabled) setSound(prefs.sound); // a click is the user gesture browsers require
   const fromIntro = state.phase === 'intro';
+  const token = ++state.startToken;
+  const stale = () => token !== state.startToken; // the player changed their mind while we were loading
+  activities.stop();
+  stopOwnReplay();
+  if (!state.model) state.stored = store.loadCalibration(screenKey());
   setMode('eye');
   setPhase('loading');
   showPane('loading');
   setLoad(0);
   if (fromIntro) device.shake();
   try {
-    await Promise.all([tracker.loadModel(setLoad), tracker.startCamera({ hd: prefs.hd })]);
+    const camera = tracker.startCamera({ hd: prefs.hd }).then(() => {
+      if (stale() && state.mode !== 'eye') tracker.stopCamera(); // never leave the camera light on
+    });
+    await Promise.all([tracker.loadModel(setLoad), camera]);
   } catch (e) {
+    if (stale()) return undefined;
     return showError(e);
   }
+  if (stale()) return undefined;
   state.cameraOn = true;
-  state.stableOk = 0;
+  state.okSince = 0;
+  state.camFrame = null;
   tracker.start();
   setPhase('camcheck');
   showPane('camcheck');
   updateChecks({ face: 'idle', light: 'idle', dist: 'idle' });
   els.camContinue.disabled = true;
+  return undefined;
 }
 
 function setLoad(p) {
@@ -952,7 +1207,7 @@ function updateChecks(states) {
 }
 
 function checkCamera(frame) {
-  facePreview.update(frame, els.video);
+  state.camFrame = frame;
   state.frameCount++;
   let msg = 'Center your face in the oval. Sit about an arm’s length from the screen, with light on your face (not behind you).';
   const cs = { face: 'bad', light: 'idle', dist: 'idle' };
@@ -974,21 +1229,47 @@ function checkCamera(frame) {
   els.camHelp.textContent = msg;
   els.camContinue.disabled = !frame.face;
   $('.cam-preview').toggleAttribute('data-ok', ok);
-  state.stableOk = ok ? state.stableOk + 1 : 0;
-  if (state.stableOk > 40) finishCamcheck(); // ~1.3 s of everything-good
+  const now = performance.now();
+  state.okSince = ok ? state.okSince || now : 0;
+  if (ok && now - state.okSince > 1300) finishCamcheck();
 }
 
 function finishCamcheck() {
   if (state.phase !== 'camcheck') return;
-  state.stableOk = 0;
   hideFlow();
   if (state.model?.ready) {
     setPhase('play');
     filter.reset();
     toast('Welcome back — your calibration is still loaded. Press C to redo it.', 3000);
+    restoreDrawing();
+  } else if (state.stored) {
+    welcomeBack();
   } else {
     runCalibration();
   }
+}
+
+/** A calibration from an earlier visit: one dot to line it up with how you sit today. */
+async function welcomeBack() {
+  state.model = state.stored;
+  state.stored = null;
+  setPhase('calibrating');
+  openCalibOverlay('Welcome back — look at the dot', 'One dot instead of thirteen · ');
+  state.abort = new AbortController();
+  try {
+    await calibrator.recenter(state.model, state.abort.signal);
+    saveCalibration();
+  } catch (e) {
+    if (e.name !== 'AbortError') console.warn('[gaze] re-center failed', e);
+  }
+  els.calib.hidden = true;
+  state.calibTarget = null;
+  if (state.mode !== 'eye') return;
+  setPhase('play');
+  filter.reset();
+  state.gazeScreen = null;
+  restoreDrawing();
+  toast('Using your saved calibration. If it feels off, calibrate again.', 6000, { label: 'Calibrate', fn: runCalibration });
 }
 
 /* ───────────────────────── calibration ───────────────────────── */
@@ -1035,6 +1316,8 @@ async function runCalibration() {
     return;
   }
   togglePenPop(false);
+  activities.stop();
+  stopOwnReplay();
   setPhase('calibrating');
   openCalibOverlay('Follow the dot with your eyes', 'Keep your head still · ');
   state.abort = new AbortController();
@@ -1049,7 +1332,10 @@ async function runCalibration() {
     els.calib.hidden = true;
     state.calibTarget = null;
     setPhase('play');
-    reportQuality(cv);
+    saveCalibration();
+    restoreDrawing();
+    const good = reportQuality(cv);
+    if (good && !store.bests().pop) playStars(); // first time: show off what the calibration can do
   } catch (e) {
     els.calib.hidden = true;
     state.calibTarget = null;
@@ -1077,13 +1363,15 @@ function reportQuality(cv) {
   );
   const slow = ' The pen starts slow on purpose — change it in Pen.';
   if (rel <= 0.06) toast(`Calibrated — tracking looks sharp (≈ ±${Math.round(cv.rms)} px).${slow}`, 5200);
-  else if (rel <= 0.11) toast(`Calibrated (≈ ±${Math.round(cv.rms)} px). Steady light and a still head make it sharper.${slow}`, 5600);
-  else toast(`Calibrated, but tracking is rough (≈ ±${Math.round(cv.rms)} px). Try better light, the Precise calibration in Tune, or the Gallery's Trace magnet.`, 7000);
+  else if (rel <= 0.14) toast(`Calibrated (≈ ±${Math.round(cv.rms)} px). Steady light and a still head make it sharper.${slow}`, 5600);
+  else toast(`Calibrated, but tracking is rough (≈ ±${Math.round(cv.rms)} px). Light on your face and a still head help a lot.`, 9000, { label: 'Try again', fn: runCalibration });
+  return rel <= 0.14;
 }
 
 async function doRecenter() {
   if (state.phase !== 'play' || state.mode !== 'eye' || !state.model?.ready) return;
   togglePenPop(false);
+  if (activities.kind === 'pop') activities.stop();
   setPhase('calibrating');
   openCalibOverlay('Look at the dot', 'Fixing drift · ');
   state.abort = new AbortController();
@@ -1091,6 +1379,7 @@ async function doRecenter() {
     await calibrator.recenter(state.model, state.abort.signal);
     filter.reset();
     state.gazeScreen = null;
+    saveCalibration();
     toast('Re-centered ✓', 1500);
   } catch (e) {
     if (e.name !== 'AbortError') toast(e.message || 'Couldn’t re-center.', 3500);
@@ -1162,13 +1451,14 @@ window.addEventListener(
   'pointermove',
   (e) => {
     state.pointer = { x: e.clientX, y: e.clientY };
+    state.pointerAt = performance.now();
   },
   { passive: true },
 );
 
 // Every click on the screen while you look at it teaches the tracker (WebGazer-style).
 els.screen.addEventListener('pointerdown', (e) => {
-  if (state.phase !== 'play' || state.mode !== 'eye' || !state.model?.ready) return;
+  if (state.phase !== 'play' || state.mode !== 'eye' || !state.model?.ready || activities.kind) return;
   if (e.pointerType !== 'mouse' || e.button !== 0 || state.recent.length < 4) return;
   const s = clientToScreen(e.clientX, e.clientY);
   const g = state.gazeScreen;
@@ -1176,7 +1466,10 @@ els.screen.addEventListener('pointerdown', (e) => {
     toast('That click was far from where I think you’re looking, so I ignored it.', 2600);
     return;
   }
-  if (state.model.addClickSample(state.recent.slice(-8), s.x, s.y)) toast('Thanks — the tracker learned from that click ✓', 1600);
+  if (state.model.addClickSample(state.recent.slice(-8), s.x, s.y)) {
+    saveCalibration();
+    toast('Thanks — the tracker learned from that click ✓', 1600);
+  }
 });
 
 document.addEventListener('click', (e) => {
@@ -1195,6 +1488,8 @@ els.penPop.addEventListener('click', (e) => {
   if (e.target.closest('[data-pop-close]')) togglePenPop(false);
   const seg = e.target.closest('#symSeg button');
   if (seg) setSymmetry(seg.dataset.sym);
+  const theme = e.target.closest('#themeSeg button');
+  if (theme) setTheme(theme.dataset.themeChoice);
 });
 
 $('#startEye').addEventListener('click', startEye);
@@ -1203,6 +1498,16 @@ $('#camContinue').addEventListener('click', finishCamcheck);
 $('#camCancel').addEventListener('click', useMouse);
 $('#errRetry').addEventListener('click', startEye);
 $('#errMouse').addEventListener('click', useMouse);
+$('#loadCancel').addEventListener('click', useMouse);
+$('#forgetCal').addEventListener('click', () => {
+  store.forgetCalibration();
+  state.stored = null;
+  toast('Forgotten. Next visit starts with a full calibration.', 3200);
+  $('#settings').close();
+});
+$('#sparkle').checked = prefs.sparkle;
+$('#sparkle').addEventListener('change', (e) => ((prefs.sparkle = e.target.checked), savePrefs()));
+window.addEventListener('pagehide', saveDrawing);
 $('#calibCancel').addEventListener('click', () => state.abort?.abort());
 
 window.addEventListener('keydown', (e) => {
@@ -1220,6 +1525,8 @@ window.addEventListener('keydown', (e) => {
   if (document.querySelector('dialog[open]')) return;
   if (k === 'escape') {
     if (!els.penPop.hidden) return togglePenPop(false);
+    if (activities.resultOpen || activities.kind) return activities.stop();
+    if (state.ownReplay) return stopOwnReplay();
     if (replay.ex && state.phase !== 'intro') return stopReplay(false);
     return void state.abort?.abort();
   }
@@ -1243,7 +1550,7 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (k === '[' || k === ']') return void nudgeSpeed(k === ']' ? 1 : -1);
-  const map = { e: 'shake', p: 'pen', g: 'gallery', r: 'recenter', c: 'calibrate', m: 'mode', s: 'save', f: 'fullscreen', '?': 'help', h: 'help' };
+  const map = { e: 'shake', p: 'pen', g: 'gallery', t: 'play', r: 'recenter', c: 'calibrate', m: 'mode', s: 'share', f: 'fullscreen', '?': 'help', h: 'help' };
   if (map[k]) {
     e.preventDefault();
     act(map[k]);
@@ -1261,8 +1568,10 @@ window.addEventListener('blur', () => {
 });
 
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) tracker.stop();
-  else if (state.cameraOn) tracker.start();
+  if (document.hidden) {
+    tracker.stop();
+    saveDrawing();
+  } else if (state.cameraOn) tracker.start();
 });
 
 /* ───────────────────────── settings (Tune) & pen controls wiring ───────────────────────── */
@@ -1336,6 +1645,9 @@ applySmoothing();
 eyeStrip.setVisible(prefs.showEyes);
 ink.resize();
 guide.resize();
+fx.resize();
+setTheme(prefs.theme);
+if (store.loadCalibration(screenKey())) $('#startEyeLabel').textContent = 'Continue with eye tracking';
 setMode('eye');
 setPhase('intro');
 showPane('intro');
@@ -1348,9 +1660,15 @@ if (!navigator.mediaDevices?.getUserMedia || !window.isSecureContext) {
 }
 requestAnimationFrame(frame);
 
+// Offline use and instant repeat visits (the ~18 MB model is downloaded only once).
+if ('serviceWorker' in navigator && !new URLSearchParams(location.search).has('nosw')) {
+  window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch((e) => console.warn('[sw]', e)));
+}
+
 /** Handle for debugging & the automated browser tests. */
 export const app = {
   state, prefs, device, ink, guide, tracker, filter, eyeStrip, calibUI, sound, headShake, wink, replay,
   startEye, useMouse, runCalibration, doShake, undoShake, nextColor, nextWeight, setPenColor, setSpeed, setSymmetry, playReplay, stopReplay, traceExample, targetUV,
+  activities, share, store, fx, setTheme, setSound, playStars, openShare, startOwnReplay, saveDrawing,
 };
 window.gazeASketch = app;

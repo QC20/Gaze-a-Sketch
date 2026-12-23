@@ -213,6 +213,32 @@ export class GazeModel {
     this.bias = { x: 0, y: 0 };
   }
 
+  /** A compact, plain-data copy (the calibration samples, chosen model and drift correction). */
+  toJSON() {
+    const r = (n) => Math.round(n * 1e6) / 1e6;
+    return {
+      v: 1,
+      keys: FEATURE_KEYS,
+      config: this.config,
+      bias: this.bias,
+      groups: this.groups.map((g) => ({ id: g.id, k: g.kind, x: r(g.x), y: r(g.y), w: g.w, f: g.frames.map((f) => FEATURE_KEYS.map((k) => r(f[k] ?? 0))) })),
+    };
+  }
+
+  /** Rebuild from toJSON(). Returns null for anything damaged or from an incompatible version. */
+  static fromJSON(d) {
+    if (d?.v !== 1 || !Array.isArray(d.groups) || String(d.keys) !== String(FEATURE_KEYS)) return null;
+    const ok = (g) =>
+      [g?.x, g?.y, g?.w].every(Number.isFinite) && Array.isArray(g.f) && g.f.length > 0 && g.f.every((row) => Array.isArray(row) && row.length === FEATURE_KEYS.length && row.every(Number.isFinite));
+    if (!d.groups.every(ok) || d.groups.filter((g) => g.k === 'cal').length < 6) return null;
+    const m = new GazeModel();
+    m.groups = d.groups.map((g) => ({ id: g.id, kind: g.k === 'click' ? 'click' : 'cal', x: g.x, y: g.y, w: g.w, frames: g.f.map((row) => Object.fromEntries(FEATURE_KEYS.map((k, i) => [k, row[i]]))) }));
+    m.config = { quad: !!d.config?.quad, lam: Number(d.config?.lam) || 1 };
+    if (!m.refit(false)) return null;
+    if (Number.isFinite(d.bias?.x) && Number.isFinite(d.bias?.y)) m.bias = { x: d.bias.x, y: d.bias.y };
+    return m;
+  }
+
   /** Replace everything with a fresh calibration (and pick the best model for it). */
   calibrate(groups) {
     this.groups = groups.map((g) => ({ ...g, kind: 'cal' }));

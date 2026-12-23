@@ -1,11 +1,21 @@
 // Run with:  node tests/core.test.mjs
-// Zero dependencies - just node:assert. Tests the pure maths behind the eye tracker.
+// Zero dependencies - just node:assert. Tests the pure logic: eye-tracking maths, games, storage.
 import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
 import { OneEuro2D } from '../js/gaze/filters.js';
 import { GazeModel, solve, trimOutliers, meanFeatures } from '../js/gaze/model.js';
 import { extractFeatures, eyeRegion } from '../js/gaze/features.js';
 import { HeadShakeDetector, WinkDetector } from '../js/gaze/gestures.js';
 import { followStep, penConfig, lazyRadius, sliderToSpeed, speedToSlider, DEFAULT_SPEED } from '../js/stylus.js';
+import { TraceScore, starsFor, toleranceFor } from '../js/challenge.js';
+import { PopGame, popStarsFor } from '../js/pop.js';
+import { createStore, CALIBRATION_MAX_AGE } from '../js/store.js';
+import { visibleCount, timeRange, nightTint, DEFAULT_COLOR } from '../js/ink.js';
+import { noteFor } from '../js/audio.js';
+import { captionFor } from '../js/toy-render.js';
+import { lapseMs, penStateAt } from '../js/share.js';
+import { SHAPES } from '../js/examples/paths.js';
+import { EXAMPLES } from '../js/examples/data.js';
 
 let passed = 0;
 const test = (name, fn) => {
@@ -340,6 +350,193 @@ test('wink: one eye held shut fires once; ordinary blinks do not', () => {
   assert.deepEqual(run((t) => (t > 0.5 && t < 0.7 ? [0.9, 0.05] : [0.05, 0.05]), 2).out, [], 'a quick one-eyed twitch is not a wink');
   assert.deepEqual(run(() => [0.45, 0.4], 2).out, [], 'squinting both eyes is not a wink');
   assert.ok(run((t) => (t > 0.2 ? [0.9, 0.05] : [0.05, 0.05]), 1).winking, 'tracking is frozen early while a wink is in progress');
+});
+
+// ---------------------------------------------------------------- trace challenge
+/** A square outline as [x0, y0, x1, y1, ...], points 5 px apart. */
+const SQUARE = (() => {
+  const c = [[100, 100], [300, 100], [300, 300], [100, 300], [100, 100]];
+  const px = [];
+  for (let s = 0; s < 4; s++) for (let i = 0; i < 40; i++) px.push(c[s][0] + ((c[s + 1][0] - c[s][0]) * i) / 40, c[s][1] + ((c[s + 1][1] - c[s][1]) * i) / 40);
+  return px;
+})();
+const walk = (score, pts, tol = 12) => {
+  for (let i = 1; i < pts.length; i++) score.add(SQUARE, ...pts[i - 1], ...pts[i], tol);
+};
+
+test('TraceScore: a faithful trace scores high, half a trace or a scribble does not', () => {
+  const t = new TraceScore(SQUARE.length / 2);
+  walk(t, [[100, 100], [300, 100], [300, 300], [100, 300], [100, 100]]);
+  assert.equal(t.score, 100);
+  assert.equal(starsFor(t.score), 3);
+
+  t.reset();
+  walk(t, [[100, 100], [300, 100], [300, 300]]);
+  assert.ok(Math.abs(t.coverage - 0.5) < 0.07, `half the outline -> coverage ${t.coverage}`);
+  assert.equal(t.accuracy, 1);
+  assert.ok(t.score > 60 && t.score < 75, `score ${t.score}`);
+
+  t.reset();
+  walk(t, [[150, 200], [250, 200], [150, 220], [250, 240]]); // inside the square, never on it
+  assert.equal(t.score, 0);
+});
+
+test('trace thresholds: stars by score, tolerance never tiny', () => {
+  assert.deepEqual([0, 49, 50, 70, 85, 100].map(starsFor), [0, 0, 1, 2, 3, 3]);
+  assert.equal(toleranceFor(200), 12);
+  assert.ok(Math.abs(toleranceFor(1000) - 28) < 1e-9);
+});
+
+// ---------------------------------------------------------------- star game
+const W = 1000;
+const H = 562;
+const look = (g, gaze, seconds) => {
+  let caught = null;
+  for (let i = 0; i < seconds * 60; i++) caught ||= g.update(1 / 60, gaze, W, H);
+  return caught;
+};
+
+test('PopGame: holding your gaze catches the star and the next one is elsewhere', () => {
+  const g = new PopGame({ count: 3, random: rnd });
+  const first = { ...g.target };
+  assert.equal(look(g, [first.u, first.v], 0.4), null, 'too short a look');
+  assert.ok(look(g, [first.u, first.v], 0.3), 'caught after the dwell time');
+  assert.equal(g.index, 1);
+  assert.ok(Math.hypot((g.target.u - first.u) * (16 / 9), g.target.v - first.v) > 0.6);
+  for (let i = 0; i < 2; i++) assert.ok(look(g, [g.target.u, g.target.v], 1));
+  assert.ok(g.done);
+  assert.equal(g.update(1 / 60, [0.5, 0.5], W, H), null);
+});
+
+test('PopGame: progress drains when you look away, and a stubborn star gets easier', () => {
+  const g = new PopGame();
+  const near = [g.target.u, g.target.v];
+  look(g, near, 0.3);
+  const fill = g.fill;
+  look(g, [0.95, 0.95], 0.2);
+  assert.ok(g.fill > 0 && g.fill < fill, 'drains slowly rather than resetting');
+  const r0 = new PopGame().hitRadius(W);
+  look(g, [0.95, 0.95], 12);
+  assert.ok(g.hitRadius(W) > r0);
+  assert.ok(g.hitRadius(W) <= 3 * g.radius(W) + 1e-9);
+  assert.deepEqual([1, 2, 4].map(popStarsFor), [3, 2, 1]);
+});
+
+// ---------------------------------------------------------------- what the toy remembers
+const memory = () => {
+  const map = new Map();
+  return { map, getItem: (k) => map.get(k) ?? null, setItem: (k, v) => map.set(k, String(v)), removeItem: (k) => map.delete(k) };
+};
+
+test('a saved calibration predicts the same, and only on the same screen while fresh', () => {
+  const storage = memory();
+  let clock = 1000;
+  const store = createStore(storage, () => clock);
+  const m = new GazeModel();
+  calibrate(m);
+  m.bias = { x: 12, y: -7 };
+  assert.ok(store.saveCalibration(m, 'laptop'));
+
+  const back = store.loadCalibration('laptop');
+  const f = person(800, 400);
+  const a = m.predict(f);
+  const b = back.predict(f);
+  assert.ok(Math.hypot(a.x - b.x, a.y - b.y) < 1, `${a.x},${a.y} vs ${b.x},${b.y}`);
+
+  assert.equal(store.loadCalibration('another monitor'), null);
+  clock += CALIBRATION_MAX_AGE + 1;
+  assert.equal(store.loadCalibration('laptop'), null, 'stale');
+  clock = 1000;
+  store.forgetCalibration();
+  assert.equal(store.loadCalibration('laptop'), null);
+});
+
+test('GazeModel.fromJSON rejects damaged or foreign data', () => {
+  const m = new GazeModel();
+  calibrate(m);
+  const good = m.toJSON();
+  assert.ok(GazeModel.fromJSON(good));
+  assert.equal(GazeModel.fromJSON(null), null);
+  assert.equal(GazeModel.fromJSON({ ...good, v: 2 }), null);
+  assert.equal(GazeModel.fromJSON({ ...good, keys: ['gh'] }), null);
+  assert.equal(GazeModel.fromJSON({ ...good, groups: good.groups.slice(0, 3) }), null);
+  assert.equal(GazeModel.fromJSON({ ...good, groups: [{ x: 1, y: 2, w: 1, f: [[NaN]] }] }), null);
+});
+
+test('the drawing round-trips, junk is dropped and an empty screen forgets it', () => {
+  const storage = memory();
+  const store = createStore(storage);
+  const stroke = { c: DEFAULT_COLOR, w: 0.004, t: 3, src: 'eye', pts: [0.1, 0.2, 0.3, 0.4] };
+  store.saveDrawing([stroke]);
+  assert.deepEqual(store.loadDrawing(), [stroke]);
+  storage.map.set('gaze-a-sketch:drawing', JSON.stringify([stroke, { c: 1 }, { ...stroke, pts: ['x', 1] }]));
+  assert.equal(store.loadDrawing().length, 1);
+  storage.map.set('gaze-a-sketch:drawing', 'not json');
+  assert.deepEqual(store.loadDrawing(), []);
+  store.saveDrawing([]);
+  assert.equal(storage.map.size, 0);
+});
+
+test('best scores keep the higher one; blocked storage is harmless', () => {
+  const store = createStore(memory());
+  assert.equal(store.recordBest('pop', { score: -120 }), false, 'a first result is not "beating" anything');
+  assert.equal(store.recordBest('pop', { score: -150 }), false);
+  assert.equal(store.recordBest('pop', { score: -90 }), true);
+  assert.equal(store.bests().pop.score, -90);
+  const blocked = createStore(null);
+  assert.doesNotThrow(() => {
+    blocked.saveDrawing([]);
+    blocked.recordBest('pop', { score: 1 });
+    blocked.loadCalibration('x');
+  });
+  assert.deepEqual(blocked.loadDrawing(), []);
+});
+
+// ---------------------------------------------------------------- replay, sharing, sound
+const STROKES = [
+  { c: '#d42c1d', w: 0.004, t: 0, src: 'eye', pts: [0.1, 0.1, 0.2, 0.1, 0.3, 0.1] },
+  { c: '#d42c1d', w: 0.004, t: 5, src: 'eye', pts: [0.5, 0.5, 0.6, 0.6] },
+];
+
+test('replay timing: points appear one tick at a time', () => {
+  assert.deepEqual(timeRange(STROKES), [0, 6]);
+  assert.deepEqual(timeRange([]), [0, 0]);
+  assert.deepEqual([-1, 0, 1, 99].map((T) => visibleCount(STROKES[0], T)), [0, 1, 2, 3]);
+  assert.equal(visibleCount(STROKES[1], 4), 0);
+  assert.deepEqual(penStateAt(STROKES, 5).tip, [0.5, 0.5]);
+  assert.equal(penStateAt([], 5).tip, null);
+  assert.ok(lapseMs(1) === 3500 && lapseMs(1e6) === 12000);
+});
+
+test('share captions only claim "with my eyes" when every line was', () => {
+  assert.equal(captionFor(STROKES), 'drawn with my eyes');
+  assert.equal(captionFor([...STROKES, { src: 'mouse' }]), 'Gaze A Sketch');
+  assert.equal(captionFor([{ src: 'demo' }]), 'a simulated example');
+  assert.equal(captionFor([]), 'Gaze A Sketch');
+});
+
+test('night colors and notes', () => {
+  assert.equal(nightTint(DEFAULT_COLOR), '#eef1ff');
+  assert.equal(nightTint('#000000'), '#3d3d3d');
+  assert.equal(nightTint('hsl(200 80% 48%)'), 'hsl(200 80% 66%)');
+  assert.ok(Math.abs(noteFor(1) - 261.63) < 1e-9, 'bottom of the screen is middle C');
+  const rising = [1, 0.8, 0.6, 0.4, 0.2, 0].map(noteFor);
+  assert.ok(rising.every((f, i) => !i || f > rising[i - 1]), 'looking higher plays higher');
+});
+
+// ---------------------------------------------------------------- shipped files
+test('every gallery shape has a level and a recorded example', () => {
+  assert.deepEqual(EXAMPLES.map((e) => e.id).sort(), SHAPES.map((s) => s.id).sort());
+  assert.ok(SHAPES.every((s) => [1, 2, 3].includes(s.level)));
+});
+
+test('the service worker precaches every script of the app', () => {
+  const sw = readFileSync(new URL('../sw.js', import.meta.url), 'utf8');
+  for (const dir of ['js', 'js/gaze']) {
+    for (const f of readdirSync(new URL(`../${dir}/`, import.meta.url)).filter((f) => f.endsWith('.js'))) {
+      assert.ok(sw.includes(`'${f.slice(0, -3)}'`) || sw.includes(`'${dir}/${f}'`), `sw.js is missing ${dir}/${f}`);
+    }
+  }
 });
 
 console.log(`\n${passed} passed${process.exitCode ? ', some FAILED' : ''}`);

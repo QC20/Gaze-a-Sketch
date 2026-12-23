@@ -235,16 +235,10 @@ kbd {
   background: #fff;
   box-shadow: 0 0 0 2px var(--red) inset, var(--shadow-sm);
 }
-.app[data-mode='mouse'] [data-needs='eye'],
-.app[data-mode='attract'] [data-needs='eye'] {
+.app[data-mode='mouse'] [data-needs='eye'] {
   opacity: 0.38;
   pointer-events: none;
 }
-.app[data-phase='play'] .tool.busy {
-  opacity: 0.5;
-  pointer-events: none;
-}
-
 /* gaze-dwell ring on the Shake button */
 .tool[data-dwell]::after {
   content: '';
@@ -470,8 +464,14 @@ body.is-dragging * {
 .eye-window:not([data-state='off']) canvas {
   opacity: 1;
 }
-.eye-window.feed-hidden canvas {
+.eye-window.feed-hidden:not([data-state='peek']) canvas {
   opacity: 0;
+}
+.eye-window[data-state='peek'] canvas {
+  transform: none; /* drawn, not a mirror */
+}
+.eye-window[data-state='peek'] .eye-caption {
+  display: none;
 }
 .eye-glass {
   position: absolute;
@@ -1413,11 +1413,20 @@ dialog .gal-card h3 {
   opacity: 0.5;
 }
 
-/* landing: card on the left, demo drawing visible on the right */
+/* landing: card on the left, demo drawing and watching eyes visible on the right */
 #flow[data-active='intro'] {
-  background: rgba(245, 238, 225, 0.3);
-  -webkit-backdrop-filter: blur(2.5px) saturate(1.05);
-  backdrop-filter: blur(2.5px) saturate(1.05);
+  /* keep the toy crisp: it is drawing by itself and watching you */
+  background: transparent;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+/* the rail can't be used behind the intro card, so it stays out of sight until then */
+.rail {
+  transition: opacity 0.45s, visibility 0.45s;
+}
+.app[data-phase='intro'] .rail {
+  opacity: 0;
+  visibility: hidden;
 }
 @media (min-width: 1180px) {
   #flow[data-active='intro'] {
@@ -1427,4 +1436,363 @@ dialog .gal-card h3 {
 }
 .toast {
   bottom: 76px;
+}
+@media (max-width: 880px), (max-aspect-ratio: 1/1) {
+  .toast {
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 200px);
+  }
+}
+
+/* ───────────────────────── v3: stars, challenges, sharing, night screen ───────────────────────── */
+@media (max-height: 800px) and (min-width: 881px) {
+  .rail {
+    gap: 5px;
+    padding-bottom: 8px;
+  }
+  .tool {
+    padding: 6px 2px 5px;
+  }
+}
+
+/* overlay canvases on the screen */
+.screen #glow {
+  display: none;
+  opacity: 0.95;
+  filter: blur(7px) saturate(1.5);
+}
+.screen #fx {
+  pointer-events: none;
+}
+.app[data-activity='pop'] .stylus i {
+  opacity: 0;
+}
+
+/* night screen: glowing lines, lights off around the toy */
+.screen[data-theme='night'] {
+  background-color: #141725;
+  background-image: radial-gradient(120% 100% at 38% 30%, rgba(120, 140, 255, 0.14), rgba(0, 0, 0, 0) 62%);
+}
+.screen[data-theme='night'] #glow {
+  display: block;
+}
+.screen[data-theme='night'] .grain {
+  opacity: 0.16;
+  mix-blend-mode: screen;
+}
+.screen[data-theme='night'] .glass {
+  background: linear-gradient(118deg, rgba(255, 255, 255, 0.09) 0%, rgba(255, 255, 255, 0) 34%);
+}
+.screen[data-theme='night'] .axis {
+  border-color: rgba(160, 180, 255, 0.3);
+}
+body {
+  transition: background-color 0.5s, color 0.5s;
+}
+body[data-theme='night'] {
+  --line: rgba(255, 235, 215, 0.13);
+  color: #f4ece2;
+  background: radial-gradient(1300px 760px at 50% 42%, #2d2332 0%, #191420 55%, #0e0b12 100%), #120e16;
+}
+body[data-theme='night']::before {
+  opacity: 0.2;
+}
+body[data-theme='night'] .brand {
+  color: #ff6a55;
+}
+body[data-theme='night'] .brand-name {
+  text-shadow: 0 0 18px rgba(255, 90, 60, 0.45);
+}
+body[data-theme='night'] .tool:not(.primary),
+body[data-theme='night'] .status,
+body[data-theme='night'] .chip {
+  background: rgba(255, 244, 232, 0.08);
+  box-shadow: 0 8px 18px -10px #000;
+  color: #f4ece2;
+}
+body[data-theme='night'] .tool:not(.primary):hover {
+  background: rgba(255, 244, 232, 0.17);
+}
+body[data-theme='night'] .tool[aria-pressed='true'],
+body[data-theme='night'] .tool[aria-expanded='true'] {
+  box-shadow: 0 0 0 2px #ff6a55 inset;
+}
+body[data-theme='night'] .hint {
+  color: #b9aaa0;
+}
+body[data-theme='night'] .hint b {
+  color: #fff;
+}
+body[data-theme='night'] .hint kbd {
+  color: #2b211b;
+}
+/* paper things stay paper */
+body[data-theme='night'] :is(.card, .pop, dialog, .result) {
+  --line: rgba(80, 52, 28, 0.15);
+  color: var(--ink);
+}
+
+/* intro card */
+.perks {
+  list-style: none;
+  margin: -4px 0 22px;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+}
+.perks li {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 12px 12px 11px;
+  border-radius: 14px;
+  background: rgba(212, 44, 29, 0.06);
+  font-size: 13px;
+  line-height: 1.35;
+  color: #5d4e43;
+}
+.perks b {
+  display: block;
+  color: var(--ink);
+}
+.perks .ico {
+  color: var(--red);
+}
+@media (max-width: 620px) {
+  .perks {
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+  .perks li {
+    flex-direction: row;
+    align-items: center;
+    padding: 8px 11px;
+  }
+  .perks b {
+    display: inline;
+  }
+}
+@media (max-height: 760px) {
+  .card {
+    padding-top: 22px;
+    padding-bottom: 18px;
+  }
+  .facts {
+    margin-top: 16px;
+    padding-top: 12px;
+    gap: 8px;
+  }
+  .perks {
+    margin-bottom: 16px;
+  }
+}
+.card.intro-card {
+  width: min(584px, 100%);
+}
+.intro-card h1 {
+  font-size: clamp(34px, 4.6vw, 48px);
+}
+.intro-card .btn {
+  flex: 1 1 auto;
+}
+/* wide screens: keep the card clear of the sensor window, where the eyes are */
+@media (min-width: 1180px) and (min-aspect-ratio: 5/4) {
+  #flow[data-active='intro'] {
+    padding-left: clamp(18px, 2.4vw, 56px);
+  }
+  .card.intro-card {
+    width: min(560px, 42vw);
+    padding-inline: 28px;
+  }
+  .intro-card .btn {
+    padding-inline: 16px;
+    font-size: 15px;
+  }
+}
+/* phones: a short sheet at the bottom so the toy stays on show above it */
+@media (max-width: 640px) {
+  #flow[data-active='intro'] {
+    align-items: end;
+    padding: 10px;
+  }
+  .card.intro-card {
+    padding: 18px 18px 16px;
+    border-radius: 22px;
+  }
+  .intro-card h1 {
+    font-size: clamp(27px, 8.2vw, 36px);
+    margin-bottom: 14px;
+  }
+  .intro-card .lede,
+  .intro-card .perks {
+    display: none;
+  }
+  .intro-card .btn {
+    flex-basis: 100%;
+    padding-block: 12px;
+  }
+  .intro-card .facts {
+    margin-top: 14px;
+    padding-top: 12px;
+    gap: 8px;
+    font-size: 13px;
+  }
+}
+.load-actions {
+  margin-top: 18px;
+  justify-content: center;
+}
+
+/* chips */
+.chip [data-progress] {
+  font-variant-numeric: tabular-nums;
+}
+.chip button.word {
+  width: auto;
+  padding: 0 10px;
+  border-radius: 99px;
+  font-weight: 900;
+  font-size: 11.5px;
+}
+
+/* result card */
+.result {
+  position: fixed;
+  left: 50%;
+  top: 46%;
+  z-index: 35;
+  width: min(440px, calc(100vw - 28px));
+  padding: 18px 24px 22px;
+  border-radius: 26px;
+  background: rgba(255, 251, 244, 0.97);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-lg);
+  text-align: center;
+  transform: translate(-50%, -50%);
+  animation: pop-in 0.45s cubic-bezier(0.2, 0.9, 0.25, 1.15) both;
+}
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -44%) scale(0.92);
+  }
+}
+.result h2 {
+  margin: 2px 0 8px;
+  font-size: 26px;
+  font-weight: 900;
+}
+.result p {
+  margin: 0 0 16px;
+  font-size: 14.5px;
+  line-height: 1.55;
+  color: #54463b;
+}
+.result .actions {
+  justify-content: center;
+  gap: 9px;
+}
+.res-stars {
+  display: flex;
+  justify-content: center;
+  gap: 6px;
+  font-size: 46px;
+  line-height: 1.1;
+}
+.res-stars i {
+  font-style: normal;
+  color: rgba(90, 60, 30, 0.16);
+}
+.res-stars i.on {
+  color: #f5b301;
+  text-shadow: 0 2px 0 #a8740a, 0 0 18px rgba(255, 196, 40, 0.55);
+  animation: star-in 0.5s cubic-bezier(0.2, 0.9, 0.25, 1.6) both;
+  animation-delay: calc(0.15s + var(--i) * 0.16s);
+}
+@keyframes star-in {
+  from {
+    opacity: 0;
+    transform: scale(2.4) rotate(-40deg);
+  }
+}
+/* gaze-dwell progress on buttons */
+.btn[data-dwell] {
+  background-image: linear-gradient(var(--gold-2), var(--gold-2));
+  background-repeat: no-repeat;
+  background-position: left bottom;
+  background-size: calc(var(--dwell, 0) * 100%) 5px;
+}
+.btn.ghost[data-dwell] {
+  background-color: transparent;
+}
+.btn.primary[data-dwell] {
+  background-image: linear-gradient(var(--gold-2), var(--gold-2)), linear-gradient(#f05a45, #c8271a);
+  background-size: calc(var(--dwell, 0) * 100%) 5px, 100% 100%;
+}
+
+/* sharing */
+.share-canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 16px;
+  box-shadow: inset 0 0 0 1px var(--line);
+  margin-top: 4px;
+}
+.share-actions {
+  margin-top: 14px;
+  align-items: center;
+}
+.share-actions .btn {
+  padding: 11px 16px;
+  font-size: 14.5px;
+}
+#shareBar {
+  margin-top: 12px;
+}
+.ready {
+  font-weight: 900;
+  font-size: 14.5px;
+  margin-right: auto;
+}
+dialog .note {
+  font-size: 13px;
+  margin-top: 12px;
+}
+.link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--red-deep);
+  font-weight: 800;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.forget {
+  margin-top: 16px;
+}
+.pop .check {
+  margin: 4px 0 12px;
+}
+
+/* gallery bests */
+.gal-card header {
+  margin: 10px 2px 8px;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+}
+.gal-card header h3 {
+  margin: 0 !important;
+}
+.best {
+  font-size: 12.5px;
+  font-weight: 900;
+  color: #b07d00;
+  white-space: nowrap;
+}
+.best.none {
+  color: var(--ink-soft);
+  font-weight: 700;
 }

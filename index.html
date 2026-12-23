@@ -7,10 +7,12 @@
   <meta name="description" content="A shake-to-erase sketch toy you steer with your eyes. Webcam eye tracking runs entirely in your browser — your camera never leaves your device.">
   <meta name="theme-color" content="#f3ebdd">
   <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="assets/icon-192.png">
+  <link rel="manifest" href="manifest.webmanifest">
 
   <meta property="og:type" content="website">
   <meta property="og:title" content="Gaze-a-Sketch — draw with your eyes">
-  <meta property="og:description" content="A shake-to-erase sketch toy you steer with your eyes. Runs entirely in your browser.">
+  <meta property="og:description" content="Draw with your eyes, catch stars by looking at them, and share a time-lapse. Runs entirely in your browser.">
   <meta property="og:url" content="https://qc20.github.io/Gaze-a-Sketch/">
   <meta property="og:image" content="https://qc20.github.io/Gaze-a-Sketch/assets/og-image.png">
   <meta name="twitter:card" content="summary_large_image">
@@ -24,7 +26,7 @@
 
 <!-- ───────────── shared SVG definitions (gradients, filters, icons) ───────────── -->
 <svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
-  <defs>
+  <defs id="art-defs">
     <linearGradient id="g-body" x1="0" y1="0" x2="0.08" y2="1">
       <stop offset="0" stop-color="#f1553f"/>
       <stop offset=".12" stop-color="#e23c29"/>
@@ -104,6 +106,9 @@
   <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
   <symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 20l1.1-4.2L16.6 4.3a2.2 2.2 0 0 1 3.1 3.1L8.2 18.9z"/><path d="M14.3 6.6l3.1 3.1"/></symbol>
   <symbol id="i-gallery" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="3"/><circle cx="9" cy="10" r="1.7"/><path d="M3.5 17l5-4.4 4 3.4 3-2.4 5 4"/></symbol>
+  <symbol id="i-star" viewBox="0 0 24 24"><path d="M12 3.2l2.6 5.5 6 .8-4.4 4.1 1.1 5.9-5.3-2.9-5.3 2.9 1.1-5.9-4.4-4.1 6-.8z"/></symbol>
+  <symbol id="i-share" viewBox="0 0 24 24"><path d="M12 15V3.5M7.5 7.5L12 3l4.5 4.5M7 11H5v9.5h14V11h-2"/></symbol>
+  <symbol id="i-music" viewBox="0 0 24 24"><path d="M9 18V5.5L20 3v12.5"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="15.5" r="3"/></symbol>
   <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></symbol>
 </svg>
 
@@ -141,6 +146,9 @@
     <button class="tool" data-action="gallery" type="button" title="Example drawings you can watch or trace (G)">
       <svg class="ico" aria-hidden="true"><use href="#i-gallery"/></svg><span>Gallery</span>
     </button>
+    <button class="tool" data-action="play" type="button" title="Catch the stars with your eyes (T)">
+      <svg class="ico" aria-hidden="true"><use href="#i-star"/></svg><span>Stars</span>
+    </button>
     <button class="tool" data-action="recenter" data-needs="eye" type="button" title="Fix drift: look at the center dot (R)">
       <svg class="ico" aria-hidden="true"><use href="#i-center"/></svg><span>Re-center</span>
     </button>
@@ -163,7 +171,7 @@
             <rect width="1600" height="1080" rx="66" fill="url(#g-body)"/>
             <rect width="1600" height="1080" rx="66" fill="url(#g-sheen)"/>
             <rect width="1600" height="1080" rx="66" fill="url(#g-vig)"/>
-            <rect width="1600" height="1080" rx="66" filter="url(#f-grain)" opacity=".7"/>
+            <rect data-grain width="1600" height="1080" rx="66" filter="url(#f-grain)" opacity=".7"/>
             <rect x="3" y="3" width="1594" height="1074" rx="63" fill="none" stroke="url(#g-rim)" stroke-width="5"/>
             <!-- recessed screen well -->
             <rect x="92" y="61" width="1416" height="816" rx="32" fill="url(#g-lip)"/>
@@ -183,9 +191,11 @@
 
           <div class="screen" id="screen" role="img" aria-label="The drawing screen. Your gaze moves the stylus and draws a continuous line.">
             <canvas id="guide" aria-hidden="true"></canvas>
+            <canvas id="glow" aria-hidden="true"></canvas>
             <canvas id="ink"></canvas>
             <i class="axis axis-v" aria-hidden="true"></i><i class="axis axis-h" aria-hidden="true"></i>
             <div class="grain"></div>
+            <canvas id="fx" aria-hidden="true"></canvas>
             <div class="stylus" id="stylus"><i></i></div>
             <div class="gaze-dot" id="gazeDot" hidden></div>
             <div class="glass"></div>
@@ -247,16 +257,16 @@
 
   <!-- ───────────── right tool rail ───────────── -->
   <nav class="rail rail-right" aria-label="More">
-    <button class="tool" data-action="save" type="button" title="Save your drawing as a PNG (S)">
-      <svg class="ico" aria-hidden="true"><use href="#i-download"/></svg><span>Save</span>
+    <button class="tool" data-action="share" type="button" title="Share your drawing: a picture or a time-lapse video (S)">
+      <svg class="ico" aria-hidden="true"><use href="#i-share"/></svg><span>Share</span>
     </button>
-    <button class="tool" data-action="sound" type="button" aria-pressed="false" title="Stylus and shake sounds (off by default)">
+    <button class="tool" data-action="sound" type="button" aria-pressed="false" title="Sound: off, stylus sounds, or music played by your eyes">
       <svg class="ico" aria-hidden="true"><use href="#i-mute" data-sound-icon/></svg><span data-sound-label>Sound</span>
     </button>
     <button class="tool" data-action="fullscreen" type="button" title="Fullscreen (F)">
       <svg class="ico" aria-hidden="true"><use href="#i-full"/></svg><span>Fullscreen</span>
     </button>
-    <button class="tool" data-action="settings" type="button" title="Tune smoothing and line weight">
+    <button class="tool" data-action="settings" type="button" title="Tune the eye tracker">
       <svg class="ico" aria-hidden="true"><use href="#i-sliders"/></svg><span>Tune</span>
     </button>
     <button class="tool" data-action="help" type="button" title="How it works (?)">
@@ -272,9 +282,14 @@
     <p class="eyebrow">An Etch-A-Sketch you steer with your eyes</p>
     <h1 id="introTitle">Draw with <em>your eyes</em>.</h1>
     <p class="lede">Look around the screen and the stylus follows your gaze — one unbroken line, shake-to-erase, just like the classic toy.</p>
+    <ul class="perks">
+      <li><svg class="ico" aria-hidden="true"><use href="#i-star"/></svg><span><b>Catch stars</b> just by looking at them</span></li>
+      <li><svg class="ico" aria-hidden="true"><use href="#i-gallery"/></svg><span><b>Trace shapes</b> and beat your score</span></li>
+      <li><svg class="ico" aria-hidden="true"><use href="#i-share"/></svg><span><b>Share a time-lapse</b> of your eye-drawing</span></li>
+    </ul>
     <div class="actions">
       <button class="btn primary" id="startEye" type="button">
-        <svg class="ico" aria-hidden="true"><use href="#i-eye"/></svg> Start with eye tracking
+        <svg class="ico" aria-hidden="true"><use href="#i-eye"/></svg> <span id="startEyeLabel">Start with eye tracking</span>
       </button>
       <button class="btn ghost" id="startMouse" type="button">
         <svg class="ico" aria-hidden="true"><use href="#i-mouse"/></svg> Try it with my mouse
@@ -290,6 +305,7 @@
     <h2 id="loadTitle">Waking up the eye tracker…</h2>
     <p class="lede" id="loadText">Allow the camera when your browser asks. The tracking model (~18&nbsp;MB) downloads once and is cached.</p>
     <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="loadBar"></i></div>
+    <div class="actions load-actions"><button class="btn ghost sm" id="loadCancel" type="button">Use my mouse instead</button></div>
   </div>
 
   <div class="card wide" data-pane="camcheck" hidden role="dialog" aria-labelledby="camTitle">
@@ -338,6 +354,14 @@
   <button class="btn ghost calib-cancel" id="calibCancel" type="button">Cancel (Esc)</button>
 </section>
 
+<!-- ───────────── result card (stars game, challenges) ───────────── -->
+<div class="result" id="result" role="dialog" aria-labelledby="resTitle" hidden>
+  <div class="res-stars" id="resStars" role="img"></div>
+  <h2 id="resTitle"></h2>
+  <p id="resText"></p>
+  <div class="actions" id="resActions"></div>
+</div>
+
 <div class="toast" id="toast" role="status" aria-live="polite"><span id="toastText"></span><button type="button" id="toastAction" hidden></button></div>
 
 <!-- ───────────── dialogs ───────────── -->
@@ -361,6 +385,7 @@
     <label class="check"><input type="checkbox" id="gestures"><span>Face gestures <small>shake your head to erase, wink to lift the pen</small></span></label>
     <label class="check"><input type="checkbox" id="showGaze"><span>Show the raw gaze dot <small>(handy for checking tracking accuracy)</small></span></label>
     <label class="check"><input type="checkbox" id="showEyes"><span>Show my eyes in the sensor window <small>(turn off to hide the camera image)</small></span></label>
+    <div class="forget"><button type="button" class="btn sm ghost" id="forgetCal">Forget my saved calibration</button></div>
     <p class="note perf" id="perfInfo"></p>
   </form>
 </dialog>
@@ -369,6 +394,13 @@
   <form method="dialog">
     <header><h2 id="helpTitle">How it works</h2><button class="x" value="close" aria-label="Close"><svg class="ico"><use href="#i-close"/></svg></button></header>
     <p>Your webcam finds your face and irises with an on-device model (<a href="https://ai.google.dev/edge/mediapipe/solutions/vision/face_landmarker" target="_blank" rel="noopener">MediaPipe Face Landmarker</a>). During calibration you look at dots, which teaches a small model how <em>your</em> eye shape, screen and seating map to a spot on the screen. The stylus then follows that spot — slowly and smoothly, on purpose.</p>
+    <h3>Things to do</h3>
+    <ul>
+      <li><b>Stars</b>: look at each star until its ring closes. A quick way to see (and sharpen) your tracking.</li>
+      <li><b>Gallery → Trace</b>: follow a dotted outline from the green dot and get scored on it. Twelve shapes, three stars each.</li>
+      <li><b>Share</b>: a picture of your drawing in the toy, or a time-lapse video of it being drawn.</li>
+      <li><b>Pen → Night screen</b> for glowing lines, and <b>Sound → Music</b> to play notes with your eyes.</li>
+    </ul>
     <h3>Steadier lines</h3>
     <ul>
       <li>Light on your face, not behind you. Sit about an arm’s length away and keep your head fairly still.</li>
@@ -387,9 +419,9 @@
     <h3>Shake to erase</h3>
     <p>Press <kbd>E</kbd>, click <b>Shake</b>, hold your gaze on it, or grab the red frame and fling it around.</p>
     <h3>Shortcuts</h3>
-    <p class="keys"><kbd>E</kbd> shake · <kbd>P</kbd> pen · <kbd>G</kbd> gallery · <kbd>1</kbd>–<kbd>0</kbd> colors · <kbd>[</kbd> <kbd>]</kbd> speed · <kbd>Space</kbd> pen up · <kbd>R</kbd> re-center · <kbd>C</kbd> calibrate · <kbd>M</kbd> eyes/mouse · <kbd>S</kbd> save · <kbd>F</kbd> fullscreen · <kbd>Esc</kbd> cancel</p>
+    <p class="keys"><kbd>E</kbd> shake · <kbd>P</kbd> pen · <kbd>G</kbd> gallery · <kbd>T</kbd> stars · <kbd>1</kbd>–<kbd>0</kbd> colors · <kbd>[</kbd> <kbd>]</kbd> speed · <kbd>Space</kbd> pen up · <kbd>R</kbd> re-center · <kbd>C</kbd> calibrate · <kbd>M</kbd> eyes/mouse · <kbd>S</kbd> share · <kbd>F</kbd> fullscreen · <kbd>Esc</kbd> cancel</p>
     <h3>Privacy</h3>
-    <p>Everything runs in your browser. Camera frames are never recorded, stored or sent anywhere, and the site makes no network requests besides loading its own files.</p>
+    <p>Everything runs in your browser. Camera frames are never recorded, stored or sent anywhere, and the site makes no network requests besides loading its own files. Your calibration (a few numbers describing where your eyes were, never pictures), your current drawing and your best scores are saved in this browser only, so they are here next time. <b>Tune</b> can forget the calibration.</p>
     <p class="fine">The gallery drawings are simulated: a clean outline walked by a jittery, drifting “gaze” and run through this app’s real smoothing and pen — not recordings of a real person. An independent fan project, inspired by the classic Etch&nbsp;A&nbsp;Sketch® toy; not affiliated with or endorsed by its makers. Source on <a href="https://github.com/QC20/Gaze-a-Sketch" target="_blank" rel="noopener">GitHub</a>.</p>
   </form>
 </dialog>
@@ -416,6 +448,14 @@
       <button type="button" role="radio" data-sym="kaleido">Kaleido</button>
     </div>
   </div>
+  <div class="field">
+    <span>Screen</span>
+    <div class="seg" id="themeSeg" role="radiogroup" aria-label="Screen">
+      <button type="button" role="radio" data-theme-choice="classic">Powder</button>
+      <button type="button" role="radio" data-theme-choice="night">Night glow</button>
+    </div>
+  </div>
+  <label class="check"><input type="checkbox" id="sparkle"><span>Sparkle trail</span></label>
   <label class="field" id="assistField">
     <span>Trace magnet <small id="assistVal"></small></span>
     <input type="range" id="assist" min="0" max="100" step="1">
@@ -427,9 +467,27 @@
 <dialog id="gallery" class="sheet xwide" aria-labelledby="galTitle">
   <form method="dialog">
     <header><h2 id="galTitle">Gallery</h2><button class="x" value="close" aria-label="Close"><svg class="ico"><use href="#i-close"/></svg></button></header>
-    <p class="note">What a steady-ish gaze can draw: each is one continuous line, wobbles and all. <b>Watch</b> one draw itself, or <b>Trace</b> it — a dotted outline appears and the pen is gently pulled along it.</p>
+    <p class="note">Each is one continuous line, wobbles and all. <b>Watch</b> one draw itself, or <b>Trace</b> it for a score — start at the green dot and the pen is gently pulled along the outline. Turn the magnet off in <b>Pen</b> for bragging rights.</p>
     <div class="gal-grid" id="galGrid"></div>
   </form>
+</dialog>
+
+<!-- ───────────── share ───────────── -->
+<dialog id="share" class="sheet wide" aria-labelledby="shareTitle">
+  <form method="dialog"><header><h2 id="shareTitle">Share your drawing</h2><button class="x" value="close" aria-label="Close"><svg class="ico"><use href="#i-close"/></svg></button></header></form>
+  <canvas id="shareCanvas" class="share-canvas" width="1280" height="900" role="img" aria-label="Preview of your drawing in the toy"></canvas>
+  <div class="bar" id="shareBar" hidden><i></i></div>
+  <div class="actions share-actions">
+    <button type="button" class="btn primary" id="shareVideo">Make a time-lapse video</button>
+    <button type="button" class="btn" id="sharePicture">Save picture</button>
+    <button type="button" class="btn ghost" id="shareReplay">Replay on the toy</button>
+  </div>
+  <div class="actions share-actions" id="shareReady" hidden>
+    <span class="ready">Your video is ready.</span>
+    <button type="button" class="btn sm primary" id="videoSave">Download</button>
+    <button type="button" class="btn sm" id="videoSend">Share…</button>
+  </div>
+  <p class="note">Only the drawing is in it — never your camera. <button type="button" class="link" id="sheetOnly">Save just the screen</button></p>
 </dialog>
 
 <video id="cam" class="cam-source" playsinline muted autoplay></video>

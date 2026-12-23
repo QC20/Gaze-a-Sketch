@@ -17,7 +17,7 @@ const H = Math.round((W * 9) / 16);
 const FPS = 30; // recording rate
 const SIM_HZ = 60; // pen update rate
 const SMOOTH = 0.7; // a little lighter than the app default, so small details survive
-const COLORS = { heart: '#d42c1d', star: '#d99a00', house: '#2f2f35', spiral: '#7a3fc4', boat: '#1f78d1', tree: '#3ea04a', fish: '#0fa3a3', sun: '#e8731c', flower: '#d6407f' };
+const COLORS = { heart: '#d42c1d', star: '#d99a00', house: '#2f2f35', spiral: '#7a3fc4', boat: '#1f78d1', tree: '#3ea04a', fish: '#0fa3a3', sun: '#e8731c', flower: '#d6407f', moon: '#4a5fd0', cat: '#b8620a', rocket: '#d42c1d' };
 
 const mulberry32 = (a) => () => {
   a |= 0; a = (a + 0x6d2b79f5) | 0;
