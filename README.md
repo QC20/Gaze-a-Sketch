@@ -31,9 +31,11 @@ widescreen monitor.
 - **Catch stars** — look at each star until its ring closes. It shows right away that the toy knows where you're looking,
   and each catch teaches the tracker a little more.
 - **Trace shapes for a score** — twelve one-line outlines, Easy to Tricky, up to three stars each. Best results are kept.
-- **Share it** — a picture of your drawing inside the toy, or a time-lapse video of it being drawn.
+- **Share it** — a link that draws it again for whoever opens it, a picture of your drawing inside the toy, or a
+  time-lapse video.
 - **Switch the lights off** — a night screen with glowing lines.
 - **Play music with your eyes** — *Sound → Music* turns where you look into notes.
+- **Draw on a phone or tablet** — use a finger, and shake the device to clear the screen.
 
 ## How to use it
 
@@ -42,6 +44,9 @@ widescreen monitor.
 3. **Calibrate:** follow the dots with your eyes, keeping your head fairly still (13 dots, about 20 seconds). If the
    result is good, your first round of stars starts by itself.
 4. Look around. The line never lifts — hold your gaze on the red **Shake** button for a moment (or press <kbd>E</kbd>) to erase.
+
+Curious how good it got? *Tune → Check tracking accuracy* has you look at five dots that were not part of the
+calibration, then shows a small map of where you looked and where it saw you looking.
 
 Next time, on the same screen, you only look at one dot and carry on: the calibration (up to two weeks old) and your
 last drawing are remembered.
@@ -60,6 +65,7 @@ Webcam gaze is noisy, so the app is built to make a noisy gaze draw something me
 - **High-detail camera (1080p):** more pixels on your irises (heavier on slow machines).
 - **Slow computer?** Face tracking runs in a background thread, so the page and pen stay smooth while it works.
 - **Drifting?** Press <kbd>R</kbd> and look at the dot, or click a spot while looking at it — every click teaches the tracker.
+- **Stuttering?** *Tune → Light graphics* drops the costly screen effects. It switches itself on when frames stay slow.
 
 ### Playful controls
 
@@ -75,7 +81,7 @@ Webcam gaze is noisy, so the app is built to make a noisy gaze draw something me
 | <kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>Z</kbd> | Undo the last shake |
 | <kbd>P</kbd> / <kbd>G</kbd> | Open the Pen menu / the Gallery |
 | <kbd>T</kbd> | Catch stars |
-| <kbd>S</kbd> | Share: picture or time-lapse video |
+| <kbd>S</kbd> | Share: link, picture or time-lapse video |
 | <kbd>1</kbd>–<kbd>0</kbd> | Pen color |
 | <kbd>[</kbd> <kbd>]</kbd> | Slower / faster pen |
 | <kbd>Space</kbd> (hold) | Lift the pen |
@@ -94,7 +100,8 @@ Webcam gaze is noisy, so the app is built to make a noisy gaze draw something me
 Everything runs in your browser. Camera frames are never recorded, stored or uploaded, and there are no analytics: the
 page requests only its own files. So that you can pick up where you left off, your browser's local storage keeps your
 calibration (numbers describing eye positions, no images), your current drawing and your best scores. *Tune* can forget
-the calibration. Shared pictures and videos contain the toy and your drawing, never the camera.
+the calibration. Shared pictures and videos contain the toy and your drawing, never the camera. A shared link carries
+the drawing itself, compressed, after the `#`, which browsers do not send to the server: nothing is uploaded.
 
 ## How it works
 
@@ -122,7 +129,10 @@ webcam ─▶ MediaPipe Face Landmarker ─▶ eye features ─▶ calibrated re
   enough that scanning the screen or blinking doesn't trigger them, and unit-tested for exactly that.
 - **The toy** (`js/ink.js`, `js/device.js`): the drawing is a list of colored, time-stamped strokes in normalised
   coordinates (so it survives resizes, Undo is trivial and it can be replayed), erased with a speckle dissolve, plus a
-  damped-spring frame (`v -= v/5 + x/10`) for shaking.
+  damped-spring frame (`v -= v/5 + x/10`) for shaking. A phone's motion sensor pushes the same spring
+  (`js/motion.js`), so a bump only wobbles it and a real shake erases.
+- **Links** (`js/link.js`): lines are simplified, delta-coded and deflated into the URL, and replayed with their
+  original timing. Anyone can write a link by hand, so decoding caps every size and rejects anything odd.
 - **Offline** (`sw.js`, `manifest.webmanifest`): after the first visit the model (~18 MB) is served from the browser's
   cache, the app works without a network, and browsers that support it can install it.
 
@@ -134,7 +144,7 @@ No build step — it's static files. Camera access works on `localhost` and `htt
 git clone https://github.com/QC20/Gaze-a-Sketch.git
 cd Gaze-a-Sketch
 npm start          # → http://localhost:8080   (uses python3's built-in server)
-npm test           # unit tests: gaze maths, pen, gestures, games, storage
+npm test           # unit tests: gaze maths, pen, gestures, games, storage, links, offline files
 npm run examples   # regenerate the gallery drawings (js/examples/data.js)
 ```
 
@@ -148,8 +158,8 @@ The repository root *is* the site. In **Settings → Pages**, set **Source** to 
 and `.nojekyll` keeps GitHub from processing the files.
 
 Returning visitors get new app code straight away. Files under `vendor/` and `assets/fonts/` are served from their
-cache, so **bump `VENDOR_CACHE` in `sw.js`** if you replace any of them. New scripts go in the `SHELL` list there
-(`npm test` checks this).
+cache, whose name in `sw.js` is a fingerprint of those files. New scripts go in the `SHELL` list there. `npm test`
+checks both, tells you the new cache name when it changes, and runs on every push (`.github/workflows/test.yml`).
 
 ## Project layout
 
@@ -164,7 +174,10 @@ js/guide.js           trace guide + magnet
 js/activities.js      the two games (stars, scored tracing) and their result cards
 js/pop.js             the star-catching game
 js/challenge.js       trace scoring
-js/share.js           share dialog: picture and time-lapse video
+js/share.js           share dialog: link, picture and time-lapse video
+js/link.js            a drawing packed into a URL, and safely back out
+js/motion.js          shake the phone, shake the toy
+js/perf.js            notices slow frames and asks for lighter graphics
 js/toy-render.js      draws the whole toy onto a canvas for sharing
 js/store.js           what is remembered between visits (localStorage)
 js/fx.js, peek.js     sparkles and bursts; the cartoon eyes that watch you
@@ -172,7 +185,7 @@ js/palette.js         pen colors and line weights
 js/examples/          clean outlines (paths.js) and the generated gallery recordings (data.js)
 js/eyestrip.js        the eye-sensor window + camera-check preview
 js/audio.js           optional synthesised sound effects and music
-js/gaze/              tracker (camera + worker), features, calibration, regression, filters, gestures
+js/gaze/              tracker (camera + worker), features, calibration, accuracy check, regression, filters, gestures
 sw.js                 offline cache
 scripts/              make-examples.mjs generates the gallery
 vendor/mediapipe/     MediaPipe Tasks Vision (wasm), Face Landmarker model

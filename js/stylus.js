@@ -40,6 +40,19 @@ export const speedToSlider = (s) => Math.round((100 * Math.log(clamp(s, SPEED_MI
 export const sliderToSpeed = (p) => SPEED_MIN * Math.pow(SPEED_MAX / SPEED_MIN, clamp(p, 0, 100) / 100);
 
 /**
+ * Where a recorded line is `k` samples in. `frames` is [x0, y0, x1, y1, ...] in thousandths of the screen.
+ * @returns {[number, number]|null} null once it has run out
+ */
+export function pathPoint(frames, k) {
+  if (k >= frames.length / 2 - 1) return null;
+  // an animation frame's timestamp can be a hair earlier than the clock reading that started the replay
+  const at = Math.max(0, k);
+  const i = Math.floor(at) * 2;
+  const t = at % 1;
+  return [lerp(frames[i], frames[i + 2], t) / 1000, lerp(frames[i + 1], frames[i + 3], t) / 1000];
+}
+
+/**
  * Advance the stylus one step toward `tgt` ([u, v] in 0..1). Mutates `st` ({u, v, speed}).
  * @returns {{du:number, dv:number}} how far it moved (normalised units)
  */

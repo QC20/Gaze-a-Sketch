@@ -90,6 +90,13 @@ export class Device {
     return this.shakePromise;
   }
 
+  /** A shove from outside (the phone being shaken); the spring takes it from there. */
+  push(x, y) {
+    if (this.held) return;
+    this.vx = clamp(this.vx + x, -40, 40);
+    this.vy = clamp(this.vy + y, -30, 30);
+  }
+
   get shaking() {
     return this.kicks > 0;
   }

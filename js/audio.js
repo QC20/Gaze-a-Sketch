@@ -71,6 +71,11 @@ export class Sound {
     return true;
   }
 
+  /** Browsers suspend audio in the background (iOS calls it "interrupted"): start it again. */
+  wake() {
+    if (this.enabled && this.ctx && this.ctx.state !== 'running') this.ctx.resume().catch(() => {});
+  }
+
   disable() {
     this.mode = 'off';
     if (!this.ctx) return;

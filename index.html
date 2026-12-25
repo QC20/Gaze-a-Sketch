@@ -116,6 +116,7 @@
 
   <!-- ───────────── top bar ───────────── -->
   <header class="topbar">
+    <h1 class="sr-only">Gaze-a-Sketch drawing toy</h1>
     <a class="brand" href="./" aria-label="Gaze-a-Sketch">
       <svg class="brand-mark" viewBox="0 0 40 40" aria-hidden="true">
         <rect width="40" height="40" rx="11" fill="#d42c1d"/>
@@ -285,7 +286,7 @@
     <ul class="perks">
       <li><svg class="ico" aria-hidden="true"><use href="#i-star"/></svg><span><b>Catch stars</b> just by looking at them</span></li>
       <li><svg class="ico" aria-hidden="true"><use href="#i-gallery"/></svg><span><b>Trace shapes</b> and beat your score</span></li>
-      <li><svg class="ico" aria-hidden="true"><use href="#i-share"/></svg><span><b>Share a time-lapse</b> of your eye-drawing</span></li>
+      <li><svg class="ico" aria-hidden="true"><use href="#i-share"/></svg><span><b>Send your drawing</b> as a link or a time-lapse</span></li>
     </ul>
     <div class="actions">
       <button class="btn primary" id="startEye" type="button">
@@ -362,13 +363,13 @@
   <div class="actions" id="resActions"></div>
 </div>
 
-<div class="toast" id="toast" role="status" aria-live="polite"><span id="toastText"></span><button type="button" id="toastAction" hidden></button></div>
+<div class="toast" id="toast" role="status" aria-live="polite" popover="manual"><span id="toastText"></span><button type="button" id="toastAction" hidden></button></div>
 
 <!-- ───────────── dialogs ───────────── -->
 <dialog id="settings" class="sheet" aria-labelledby="setTitle">
   <form method="dialog">
     <header><h2 id="setTitle">Tune</h2><button class="x" value="close" aria-label="Close"><svg class="ico"><use href="#i-close"/></svg></button></header>
-    <p class="note">Pen color, weight and speed live in the <b>Pen</b> menu. This is for the eye tracker itself.</p>
+    <p class="note">Pen color, weight and speed live in the <b>Pen</b> menu. This is for the eye tracker, and for slower computers.</p>
     <label class="field">
       <span>Gaze smoothing <small id="smoothVal"></small></span>
       <input type="range" id="smooth" min="0" max="100" step="1">
@@ -385,7 +386,8 @@
     <label class="check"><input type="checkbox" id="gestures"><span>Face gestures <small>shake your head to erase, wink to lift the pen</small></span></label>
     <label class="check"><input type="checkbox" id="showGaze"><span>Show the raw gaze dot <small>(handy for checking tracking accuracy)</small></span></label>
     <label class="check"><input type="checkbox" id="showEyes"><span>Show my eyes in the sensor window <small>(turn off to hide the camera image)</small></span></label>
-    <div class="forget"><button type="button" class="btn sm ghost" id="forgetCal">Forget my saved calibration</button></div>
+    <label class="check"><input type="checkbox" id="lite"><span>Light graphics <small>fewer effects, for slower computers (turns itself on if things stutter)</small></span></label>
+    <div class="forget"><button type="button" class="btn sm" id="accuracyBtn">Check tracking accuracy</button> <button type="button" class="btn sm ghost" id="forgetCal">Forget my saved calibration</button></div>
     <p class="note perf" id="perfInfo"></p>
   </form>
 </dialog>
@@ -398,8 +400,8 @@
     <ul>
       <li><b>Stars</b>: look at each star until its ring closes. A quick way to see (and sharpen) your tracking.</li>
       <li><b>Gallery → Trace</b>: follow a dotted outline from the green dot and get scored on it. Twelve shapes, three stars each.</li>
-      <li><b>Share</b>: a picture of your drawing in the toy, or a time-lapse video of it being drawn.</li>
-      <li><b>Pen → Night screen</b> for glowing lines, and <b>Sound → Music</b> to play notes with your eyes.</li>
+      <li><b>Share</b>: a link that draws it again for whoever opens it, a picture of it in the toy, or a time-lapse video.</li>
+      <li><b>Pen → Night glow</b> for glowing lines, and <b>Sound → Music</b> to play notes with your eyes.</li>
     </ul>
     <h3>Steadier lines</h3>
     <ul>
@@ -407,6 +409,7 @@
       <li><b>Pen → Pen speed</b> makes the stylus slower (steadier) or quicker. <kbd>[</kbd> and <kbd>]</kbd> nudge it.</li>
       <li><b>Gallery → Trace</b> puts a dotted outline on the screen; the pen is gently pulled along it. Great for drawing real pictures with noisy gaze.</li>
       <li>Stylus drifting? Look at the center and press <kbd>R</kbd>. Or look at a spot and <b>click it</b> — every click teaches the tracker.</li>
+      <li><b>Tune → Check tracking accuracy</b>: look at five dots and see how far off it is, and what to try.</li>
       <li><b>Tune → Precise calibration</b> (25 dots) and the 1080p camera option can improve accuracy.</li>
     </ul>
     <h3>Playful controls</h3>
@@ -417,11 +420,11 @@
       <li>Look away from the screen and the pen lifts by itself. <b>Pen → Symmetry</b> mirrors your lines; the rainbow pen cycles colors.</li>
     </ul>
     <h3>Shake to erase</h3>
-    <p>Press <kbd>E</kbd>, click <b>Shake</b>, hold your gaze on it, or grab the red frame and fling it around.</p>
+    <p>Press <kbd>E</kbd>, click <b>Shake</b>, hold your gaze on it, or grab the red frame and fling it around. On a phone or tablet, draw with your finger and shake the device itself.</p>
     <h3>Shortcuts</h3>
     <p class="keys"><kbd>E</kbd> shake · <kbd>P</kbd> pen · <kbd>G</kbd> gallery · <kbd>T</kbd> stars · <kbd>1</kbd>–<kbd>0</kbd> colors · <kbd>[</kbd> <kbd>]</kbd> speed · <kbd>Space</kbd> pen up · <kbd>R</kbd> re-center · <kbd>C</kbd> calibrate · <kbd>M</kbd> eyes/mouse · <kbd>S</kbd> share · <kbd>F</kbd> fullscreen · <kbd>Esc</kbd> cancel</p>
     <h3>Privacy</h3>
-    <p>Everything runs in your browser. Camera frames are never recorded, stored or sent anywhere, and the site makes no network requests besides loading its own files. Your calibration (a few numbers describing where your eyes were, never pictures), your current drawing and your best scores are saved in this browser only, so they are here next time. <b>Tune</b> can forget the calibration.</p>
+    <p>Everything runs in your browser. Camera frames are never recorded, stored or sent anywhere, and the site makes no network requests besides loading its own files. A shared link holds the drawing in the part after the <b>#</b>, which your browser does not send to the server. Your calibration (a few numbers describing where your eyes were, never pictures), your current drawing and your best scores are saved in this browser only, so they are here next time. <b>Tune</b> can forget the calibration.</p>
     <p class="fine">The gallery drawings are simulated: a clean outline walked by a jittery, drifting “gaze” and run through this app’s real smoothing and pen — not recordings of a real person. An independent fan project, inspired by the classic Etch&nbsp;A&nbsp;Sketch® toy; not affiliated with or endorsed by its makers. Source on <a href="https://github.com/QC20/Gaze-a-Sketch" target="_blank" rel="noopener">GitHub</a>.</p>
   </form>
 </dialog>
@@ -479,6 +482,7 @@
   <div class="bar" id="shareBar" hidden><i></i></div>
   <div class="actions share-actions">
     <button type="button" class="btn primary" id="shareVideo">Make a time-lapse video</button>
+    <button type="button" class="btn" id="shareLinkBtn">Copy a link</button>
     <button type="button" class="btn" id="sharePicture">Save picture</button>
     <button type="button" class="btn ghost" id="shareReplay">Replay on the toy</button>
   </div>
@@ -487,10 +491,12 @@
     <button type="button" class="btn sm primary" id="videoSave">Download</button>
     <button type="button" class="btn sm" id="videoSend">Share…</button>
   </div>
-  <p class="note">Only the drawing is in it — never your camera. <button type="button" class="link" id="sheetOnly">Save just the screen</button></p>
+  <input class="share-url" id="shareUrl" type="text" readonly hidden aria-label="Link to your drawing">
+  <p class="share-status" id="shareStatus" role="status"></p>
+  <p class="note">Only the drawing is in it — never your camera. A link carries the drawing inside it, so nothing is uploaded. <button type="button" class="link" id="sheetOnly">Save just the screen</button></p>
 </dialog>
 
-<video id="cam" class="cam-source" playsinline muted autoplay></video>
+<video id="cam" class="cam-source" playsinline muted autoplay aria-hidden="true"></video>
 <noscript><p style="padding:2rem;font-family:sans-serif">Gaze-a-Sketch needs JavaScript to track your eyes and draw.</p></noscript>
 </body>
 </html>

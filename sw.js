@@ -2,12 +2,12 @@
  * Offline support and instant repeat visits.
  *
  *  - The big, rarely changing files (MediaPipe runtime + model, fonts) are served from the cache once
- *    downloaded. Bump VENDOR_CACHE when you update anything in vendor/.
+ *    downloaded. VENDOR_CACHE is a fingerprint of them: after updating one, `npm test` gives the new name.
  *  - Everything else is fetched from the network first, so a new deploy shows up straight away, with
  *    the cache as the fallback when offline.
  */
 /* global self, caches */
-const VENDOR_CACHE = 'gaze-vendor-v1';
+const VENDOR_CACHE = 'gaze-vendor-92266b8aec';
 const APP_CACHE = 'gaze-app-v3';
 
 const SHELL = [
@@ -17,16 +17,18 @@ const SHELL = [
   'manifest.webmanifest',
   'assets/favicon.svg',
   'assets/icon-192.png',
-  ...['main', 'device', 'ink', 'guide', 'audio', 'eyestrip', 'stylus', 'palette', 'activities', 'challenge', 'pop', 'fx', 'peek', 'store', 'share', 'toy-render'].map((f) => `js/${f}.js`),
-  ...['tracker', 'detector', 'worker', 'calibration', 'coords', 'features', 'filters', 'gestures', 'model'].map((f) => `js/gaze/${f}.js`),
+  ...['main', 'device', 'ink', 'guide', 'audio', 'eyestrip', 'stylus', 'palette', 'activities', 'challenge', 'pop', 'fx', 'peek', 'store', 'share', 'toy-render', 'motion', 'link', 'perf'].map((f) => `js/${f}.js`),
+  ...['tracker', 'detector', 'worker', 'accuracy', 'calibration', 'coords', 'features', 'filters', 'gestures', 'model'].map((f) => `js/gaze/${f}.js`),
   'js/examples/data.js',
   'js/examples/paths.js',
 ];
 const FONTS = ['assets/fonts/nunito-latin.woff2', 'assets/fonts/pacifico-latin.woff2'];
+/** Ask the server whether it changed: a browser-cached copy could be half of an older deploy. */
+const fresh = (url) => new Request(url, { cache: 'no-cache' });
 
 self.addEventListener('install', (e) => {
   e.waitUntil(
-    Promise.all([caches.open(APP_CACHE).then((c) => c.addAll(SHELL)), caches.open(VENDOR_CACHE).then((c) => c.addAll(FONTS))]).then(() => self.skipWaiting()),
+    Promise.all([caches.open(APP_CACHE).then((c) => c.addAll(SHELL.map(fresh))), caches.open(VENDOR_CACHE).then((c) => c.addAll(FONTS))]).then(() => self.skipWaiting()),
   );
 });
 
@@ -51,7 +53,7 @@ async function cacheFirst(request) {
 async function networkFirst(request) {
   const cache = await caches.open(APP_CACHE);
   try {
-    const res = await fetch(request);
+    const res = await fetch(request, { cache: 'no-cache' });
     if (res.ok) cache.put(request, res.clone());
     return res;
   } catch (e) {

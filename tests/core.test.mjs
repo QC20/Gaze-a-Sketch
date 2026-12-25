@@ -1,12 +1,14 @@
 // Run with:  node tests/core.test.mjs
 // Zero dependencies - just node:assert. Tests the pure logic: eye-tracking maths, games, storage.
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { deflateSync, inflateSync } from 'node:zlib';
 import { OneEuro2D } from '../js/gaze/filters.js';
 import { GazeModel, solve, trimOutliers, meanFeatures } from '../js/gaze/model.js';
 import { extractFeatures, eyeRegion } from '../js/gaze/features.js';
 import { HeadShakeDetector, WinkDetector } from '../js/gaze/gestures.js';
-import { followStep, penConfig, lazyRadius, sliderToSpeed, speedToSlider, DEFAULT_SPEED } from '../js/stylus.js';
+import { followStep, penConfig, lazyRadius, sliderToSpeed, speedToSlider, DEFAULT_SPEED, pathPoint } from '../js/stylus.js';
 import { TraceScore, starsFor, toleranceFor } from '../js/challenge.js';
 import { PopGame, popStarsFor } from '../js/pop.js';
 import { createStore, CALIBRATION_MAX_AGE } from '../js/store.js';
@@ -16,11 +18,29 @@ import { captionFor } from '../js/toy-render.js';
 import { lapseMs, penStateAt } from '../js/share.js';
 import { SHAPES } from '../js/examples/paths.js';
 import { EXAMPLES } from '../js/examples/data.js';
+import { ShakeSensor } from '../js/motion.js';
+import { Device } from '../js/device.js';
+import { encodeDrawing, decodeDrawing } from '../js/link.js';
+import { FrameWatch } from '../js/perf.js';
+import { workerDetector } from '../js/gaze/detector.js';
+import { scoreAccuracy, accuracyMap, CHECK_POINTS } from '../js/gaze/accuracy.js';
+import { POINTS_STANDARD, POINTS_PRECISE } from '../js/gaze/calibration.js';
 
 let passed = 0;
 const test = (name, fn) => {
   try {
     fn();
+    passed++;
+    console.log(`  ok  ${name}`);
+  } catch (e) {
+    console.error(`FAIL  ${name}\n${e.stack}`);
+    process.exitCode = 1;
+  }
+};
+
+const testAsync = async (name, fn) => {
+  try {
+    await fn();
     passed++;
     console.log(`  ok  ${name}`);
   } catch (e) {
@@ -323,6 +343,14 @@ test('speed slider maps round-trip on a log scale', () => {
   assert.equal(speedToSlider(1), 100);
 });
 
+test('a replay starts at its first point even if the clock reads a hair before the start', () => {
+  const line = [100, 200, 300, 400, 500, 600];
+  assert.deepEqual(pathPoint(line, -0.4), [0.1, 0.2]);
+  assert.deepEqual(pathPoint(line, 0), [0.1, 0.2]);
+  assert.deepEqual(pathPoint(line, 1.5).map((v) => +v.toFixed(6)), [0.4, 0.5]);
+  assert.equal(pathPoint(line, 2), null);
+});
+
 // ---------------------------------------------------------------- gestures
 const feed = (det, fn, seconds, hz = 30) => { let fired = false; for (let i = 0; i < seconds * hz; i++) if (det.push(i / hz, fn(i / hz))) fired = true; return fired; };
 
@@ -524,6 +552,241 @@ test('night colors and notes', () => {
   assert.ok(rising.every((f, i) => !i || f > rising[i - 1]), 'looking higher plays higher');
 });
 
+// ---------------------------------------------------------------- shaking a phone
+/** Would this movement erase? Sensor readings at `hz` drive the toy's real spring at 60 fps. */
+function shakeErases(accel, seconds, hz) {
+  const toy = { x: 0, y: 0, vx: 0, vy: 0, px: 0, py: 0, acc: 0, kicks: 0, held: false, root: { style: {} } };
+  const sensor = new ShakeSensor();
+  let next = 0;
+  let fade = 0;
+  let lastMove = -Infinity;
+  let most = 0;
+  for (let frame = 0; frame < (seconds + 1) * 60; frame++) {
+    const t = frame * (1000 / 60);
+    for (; next <= t; next += 1000 / hz) {
+      const push = sensor.push(next / 1000 < seconds ? accel(next / 1000) : 0, 0, 9.8, 1000 / hz);
+      if (push) Device.prototype.push.call(toy, push.x, push.y);
+    }
+    // the same bookkeeping as the render loop in main.js
+    if (Device.prototype.update.call(toy, 1 / 60) > 9) {
+      if (t - lastMove > 140) fade = 0;
+      most = Math.max(most, (fade += 0.14));
+      lastMove = t;
+    }
+  }
+  return most > 1;
+}
+const wave = (amp, f) => (t) => amp * Math.sin(2 * Math.PI * f * t);
+
+test('a real shake erases; walking, fidgeting and knocks do not, at any sensor rate', () => {
+  for (const hz of [30, 60, 100, 200]) {
+    assert.ok(!shakeErases(wave(3, 2), 5, hz), `walking at ${hz} Hz`);
+    assert.ok(!shakeErases(wave(10, 3), 1, hz), `fidgeting at ${hz} Hz`);
+    assert.ok(!shakeErases((t) => (t > 0.3 && t < 0.4 ? wave(15, 5)(t - 0.3) : 0), 1, hz), `knock at ${hz} Hz`);
+    assert.ok(shakeErases(wave(16, 3), 1.5, hz), `gentle shake at ${hz} Hz`);
+    assert.ok(shakeErases(wave(30, 4), 1, hz), `hard shake at ${hz} Hz`);
+  }
+  assert.equal(new ShakeSensor().push(NaN, 0, 0), null);
+});
+
+// ---------------------------------------------------------------- drawings inside links
+/** A wobbly line of `n` points from (x0,y0) to (x1,y1), like a real stroke. */
+const wobble = (x0, y0, x1, y1, n) => Array.from({ length: n }, (_, i) => {
+  const f = i / (n - 1);
+  return [x0 + (x1 - x0) * f + 0.02 * Math.sin(f * 9), y0 + (y1 - y0) * f + 0.03 * Math.cos(f * 7)];
+}).flat();
+const DRAWN = [
+  { c: '#2f2f35', w: 0.0035, t: 1, src: 'eye', pts: wobble(0.1, 0.2, 0.5, 0.6, 90) },
+  { c: 'hsl(204 78% 48%)', w: 0.005, t: 91, src: 'eye', pts: [] },
+  { c: '#1f9d55', w: 0.002, t: 160, src: 'eye', pts: [0.9, 0.9] },
+];
+DRAWN[1].pts = [...DRAWN[0].pts.slice(-2), ...wobble(0.55, 0.6, 0.9, 0.1, 60)]; // carries on where the first ended
+
+/** Distance (in 16:9 screen units, 1 = a sixteenth of the width) from a point to a polyline. */
+const offLine = (x, y, line) => {
+  let best = line.length === 2 ? Math.hypot((x - line[0]) * 16, (y - line[1]) * 9) : Infinity;
+  for (let i = 2; i < line.length; i += 2) {
+    const ax = line[i - 2] * 16, ay = line[i - 1] * 9, dx = line[i] * 16 - ax, dy = line[i + 1] * 9 - ay;
+    const t = Math.max(0, Math.min(1, ((x * 16 - ax) * dx + (y * 9 - ay) * dy) / (dx * dx + dy * dy || 1)));
+    best = Math.min(best, Math.hypot(x * 16 - ax - t * dx, y * 9 - ay - t * dy));
+  }
+  return best;
+};
+
+await testAsync('a drawing survives a trip through a link: shape, colors, widths and timing', async () => {
+  const payload = await encodeDrawing(DRAWN);
+  assert.match(payload, /^1[\w-]+$/);
+  assert.ok(payload.length < 1500, `${payload.length} chars`);
+  const got = await decodeDrawing(payload);
+  assert.equal(got.eyes, true);
+  assert.equal(got.strokes.length, DRAWN.length);
+  got.strokes.forEach((s, k) => {
+    const o = DRAWN[k];
+    assert.equal(s.c, o.c);
+    assert.equal(s.t, o.t);
+    assert.equal(s.src, 'demo', "someone else's lines are never saved as your own");
+    assert.ok(Math.abs(s.w - o.w) <= 1 / 20000);
+    assert.equal(s.pts.length, o.pts.length, 'replays over the same number of ticks');
+    for (let i = 0; i < o.pts.length; i += 2) {
+      assert.ok(offLine(o.pts[i], o.pts[i + 1], s.pts) < 0.04, `stroke ${k} strays at point ${i / 2}`);
+    }
+  });
+  assert.equal((await decodeDrawing(await encodeDrawing([{ ...DRAWN[0], src: 'mouse' }]))).eyes, false);
+});
+
+await testAsync('a drawing too detailed for the link limit is refused, not mangled', async () => {
+  const busy = Array.from({ length: 200 }, (_, i) => ({ c: '#000000', w: 0.003, t: i * 40, src: 'eye', pts: Array.from({ length: 80 }, rnd) }));
+  assert.equal(await encodeDrawing(busy, { maxChars: 2000 }), null);
+  assert.equal(await encodeDrawing([]), null);
+});
+
+/** Build a payload from raw bytes, as someone hand-crafting a link would. */
+const craft = (bytes) => '1' + deflateSync(Buffer.from(bytes)).toString('base64url');
+const unpack = (payload) => [...inflateSync(Buffer.from(payload.slice(1), 'base64url'))];
+
+await testAsync('damaged and hostile links are rejected', async () => {
+  const good = await encodeDrawing(DRAWN);
+  const bytes = unpack(good);
+  const bad = {
+    empty: '',
+    'no version': good.slice(1),
+    'future version': '2' + good.slice(1),
+    'not base64url': '1***',
+    truncated: good.slice(0, good.length - 12),
+    'trailing bytes': craft([...bytes, 0]),
+    'cut short': craft(bytes.slice(0, -1)),
+    'no strokes': craft([0, 0]),
+    'too many strokes': craft([0, 0xff, 0xff, 0xff, 0x7f]),
+    'huge number': craft([0, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 1]),
+    'off screen': craft([0, 1, 1, 0, 80, 0, 0, 1, 0x80, 0x40, 0]),
+    'decompression bomb': craft(Buffer.alloc(3_000_000)),
+    'far too long': '1' + 'A'.repeat(20000),
+  };
+  for (const [name, payload] of Object.entries(bad)) assert.equal(await decodeDrawing(payload), null, name);
+  assert.equal(await decodeDrawing(undefined), null);
+});
+
+await testAsync('whatever bytes a link holds, only a drawable picture comes out', async () => {
+  const bytes = unpack(await encodeDrawing(DRAWN));
+  let accepted = 0;
+  for (let n = 0; n < 1500; n++) {
+    const copy = bytes.slice();
+    for (let k = 1 + Math.floor(rnd() * 4); k > 0; k--) copy[Math.floor(rnd() * copy.length)] = Math.floor(rnd() * 256);
+    const got = await decodeDrawing(craft(copy));
+    if (!got) continue;
+    accepted++;
+    for (const s of got.strokes) {
+      assert.ok(/^(#[0-9a-f]{6}|hsl\(\d{1,3} 78% 48%\))$/.test(s.c), s.c);
+      assert.ok(s.w > 0 && s.w < 0.02 && Number.isInteger(s.t) && s.t >= 0);
+      assert.ok(s.pts.length >= 2 && s.pts.every((v) => v >= -1e-9 && v <= 1 + 1e-9));
+    }
+  }
+  assert.ok(accepted > 0, 'some mutations are still valid drawings');
+});
+
+// ---------------------------------------------------------------- slow computers
+test('light graphics switch on only after seconds of slow frames, not for hiccups or 30 fps', () => {
+  /** Seconds until the watch speaks up, or null. */
+  const run = (msAt, seconds = 60) => {
+    const watch = new FrameWatch();
+    for (let t = 0; t < seconds * 1000; ) {
+      const ms = msAt(t / 1000);
+      t += ms;
+      if (watch.push(ms)) return t / 1000;
+    }
+    return null;
+  };
+  assert.equal(run(() => 16.7), null, '60 fps');
+  assert.equal(run(() => 33.4), null, 'a 30 fps cap (battery saver)');
+  assert.equal(run((t) => (t % 10 < 2 ? 80 : 16.7)), null, 'two busy seconds now and then');
+  assert.equal(run((t) => (t % 3 < 0.1 ? 900 : 16.7)), null, 'stalls, e.g. coming back to the tab');
+  const slow = run(() => 67);
+  assert.ok(slow > 3 && slow < 8, `a slow computer is noticed after ${slow}s`);
+});
+
+// ---------------------------------------------------------------- accuracy check
+/** Looks at each check spot, seen with an offset and some shake (screen fractions). */
+const looksWith = (du, dv, shake = 0.01) => CHECK_POINTS.map(([u, v]) => ({ u, v, seen: Array.from({ length: 24 }, () => ({ u: u + du(u, v) + gauss() * shake, v: v + dv(u, v) + gauss() * shake })) }));
+
+test('the accuracy check measures how far off the gaze lands, on spots not used to calibrate', () => {
+  for (const [u, v] of CHECK_POINTS) {
+    for (const [a, b] of [...POINTS_STANDARD, ...POINTS_PRECISE]) assert.ok(Math.hypot(u - a, (v - b) * (9 / 16)) > 0.09, `${u},${v} is too close to a calibration dot`);
+  }
+  const good = scoreAccuracy(looksWith(() => 0, () => 0));
+  assert.equal(good.verdict, 'sharp');
+  assert.ok(good.miss < 0.01 && !good.leaning && Math.abs(good.jitter - 0.011) < 0.006, `${good.miss} ${good.jitter}`);
+
+  const drifted = scoreAccuracy(looksWith(() => 0.1, () => 0.02));
+  assert.equal(drifted.verdict, 'usable');
+  assert.ok(Math.abs(drifted.miss - 0.1) < 0.012, `miss ${drifted.miss}`);
+  assert.ok(drifted.leaning, 'every miss points the same way, so re-centering would help');
+
+  const squashed = scoreAccuracy(looksWith((u) => (0.5 - u) * 0.6, (u, v) => (0.5 - v) * 0.6)); // everything pulled inward
+  assert.equal(squashed.verdict, 'rough');
+  assert.ok(!squashed.leaning, 're-centering cannot fix a squashed mapping');
+
+  // one glance somewhere else does not spoil the score
+  const looks = looksWith(() => 0.01, () => 0);
+  looks[2].seen = looks[2].seen.map(() => ({ u: 0.99, v: 0.02 }));
+  assert.equal(scoreAccuracy(looks).verdict, 'sharp');
+});
+
+test('the accuracy map draws one pair of marks per spot and stays inside the screen', () => {
+  const svg = accuracyMap(scoreAccuracy(looksWith(() => 2, () => -2)).points);
+  assert.equal(svg.match(/class="truth"/g).length, CHECK_POINTS.length);
+  assert.equal(svg.match(/class="guess"/g).length, CHECK_POINTS.length);
+  assert.ok([...svg.matchAll(/c[xy]="([-\d.]+)"/g)].every((m) => +m[1] >= 0 && +m[1] <= 160));
+});
+
+// ---------------------------------------------------------------- the tracking worker
+await testAsync('a frame that answers too late is not mistaken for the answer to the next one', async () => {
+  const real = { setTimeout, clearTimeout };
+  const timers = [];
+  let worker;
+  globalThis.setTimeout = (fn, ms) => timers.push({ fn, ms });
+  globalThis.clearTimeout = () => {};
+  globalThis.createImageBitmap = async () => ({ close() {} });
+  globalThis.Worker = class {
+    constructor() {
+      worker = this;
+      this.sent = [];
+    }
+    postMessage(m) {
+      this.sent.push(m);
+      if (m.type === 'init') queueMicrotask(() => this.onmessage({ data: { type: 'ready', id: m.id } }));
+    }
+    answer(m) {
+      this.onmessage({ data: { type: 'result', id: m.id, ms: 1, res: m.ts } });
+    }
+    terminate() {}
+  };
+  try {
+    const detector = await workerDetector({}, '', new ArrayBuffer(4), 'CPU');
+    const ask = async (ts) => {
+      const out = detector.detect({}, ts);
+      out.catch(() => {});
+      await null; // the frame is grabbed first
+      return { out, sent: worker.sent.at(-1), timer: timers.at(-1) };
+    };
+    const slow = await ask(100);
+    assert.ok(slow.timer.ms >= 20000, 'the first frame gets time to warm up');
+    slow.timer.fn(); // ...but it took even longer
+    await assert.rejects(slow.out, /stopped answering/);
+    const next = await ask(200);
+    worker.answer(slow.sent); // the old answer finally arrives
+    worker.answer(next.sent);
+    assert.equal((await next.out).res, 200);
+    const later = await ask(300);
+    worker.answer(later.sent);
+    assert.equal((await later.out).res, 300);
+    assert.ok(later.timer.ms <= 8000, 'once warm, a stuck worker is noticed sooner');
+  } finally {
+    Object.assign(globalThis, real);
+    delete globalThis.Worker;
+    delete globalThis.createImageBitmap;
+  }
+});
+
 // ---------------------------------------------------------------- shipped files
 test('every gallery shape has a level and a recorded example', () => {
   assert.deepEqual(EXAMPLES.map((e) => e.id).sort(), SHAPES.map((s) => s.id).sort());
@@ -537,6 +800,17 @@ test('the service worker precaches every script of the app', () => {
       assert.ok(sw.includes(`'${f.slice(0, -3)}'`) || sw.includes(`'${dir}/${f}'`), `sw.js is missing ${dir}/${f}`);
     }
   }
+});
+
+test("the service worker's big-file cache is renamed whenever a vendor file or font changes", () => {
+  const walk = (dir) => readdirSync(new URL(`../${dir}`, import.meta.url))
+    .filter((f) => !f.startsWith('.'))
+    .flatMap((f) => (statSync(new URL(`../${dir}/${f}`, import.meta.url)).isDirectory() ? walk(`${dir}/${f}`) : [`${dir}/${f}`]));
+  const hash = createHash('sha256');
+  for (const f of [...walk('vendor'), ...walk('assets/fonts')].sort()) hash.update(f).update(readFileSync(new URL(`../${f}`, import.meta.url)));
+  const name = `gaze-vendor-${hash.digest('hex').slice(0, 10)}`;
+  const sw = readFileSync(new URL('../sw.js', import.meta.url), 'utf8');
+  assert.ok(sw.includes(`'${name}'`), `in sw.js set VENDOR_CACHE to '${name}'`);
 });
 
 console.log(`\n${passed} passed${process.exitCode ? ', some FAILED' : ''}`);

@@ -8,6 +8,7 @@
  */
 import { GazeModel, trimOutliers } from './model.js';
 import { clientToScreen } from './coords.js';
+import { CHECK_POINTS } from './accuracy.js';
 
 /** Standard: centre first, then a loop around the edge, then four inner points (13 dots, ~20 s). */
 export const POINTS_STANDARD = [
@@ -135,6 +136,29 @@ export class Calibrator {
     const model = new GazeModel();
     if (!model.calibrate(groups)) throw new Error('Calibration failed - please try again.');
     return { model, cv: model.crossValidate() };
+  }
+
+  /**
+   * Accuracy check: look at spots that weren't calibration dots and note where the model puts your gaze.
+   * @returns {Promise<{u:number, v:number, seen:{u:number, v:number}[]}[]>} for scoreAccuracy()
+   */
+  async check(model, signal) {
+    const looks = [];
+    for (let i = 0; i < CHECK_POINTS.length; i++) {
+      const [u, v] = CHECK_POINTS[i];
+      this.ui.step(i, CHECK_POINTS.length);
+      const samples = await this.collectAt(u, v, {}, signal);
+      this.ui.done?.(i);
+      if (samples.length < MIN_FRAMES) continue;
+      const r = this.getRect();
+      const seen = samples.map((s) => {
+        const p = model.predict(s.f);
+        return { u: u + (p.x - s.x) / r.width, v: v + (p.y - s.y) / r.height };
+      });
+      looks.push({ u, v, seen });
+    }
+    if (looks.length < 3) throw new Error("Couldn't see your eyes steadily enough - try again.");
+    return looks;
   }
 
   /** Quick drift fix: look at the center dot, shift the mapping so it lands there. */

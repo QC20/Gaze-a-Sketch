@@ -290,6 +290,19 @@ kbd {
   transform-origin: 50% 92%;
   will-change: transform;
   touch-action: none;
+  /* a long press while drawing must not select text or open a menu */
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+/* The toy's shadow. A box-shadow on a box with the body's corner radius looks the same as a
+   drop-shadow filter on the artwork, and costs far less to repaint on computers without a fast GPU. */
+.device::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 4.125cqw; /* rx=66 of the 1600-wide artwork */
+  box-shadow: 0 26px 60px rgba(92, 30, 8, 0.34), 0 5px 18px rgba(92, 30, 8, 0.3);
 }
 .device-art {
   position: absolute;
@@ -297,9 +310,7 @@ kbd {
   width: 100%;
   height: 100%;
   display: block;
-  overflow: visible; /* inline <svg> clips by default, which would cut off the drop-shadow */
   cursor: grab;
-  filter: drop-shadow(0 26px 30px rgba(92, 30, 8, 0.34)) drop-shadow(0 5px 9px rgba(92, 30, 8, 0.3));
 }
 body.is-dragging,
 body.is-dragging * {
@@ -891,7 +902,12 @@ body.is-dragging * {
 
 /* ───────────────────────── toast ───────────────────────── */
 .toast {
+  /* a popover, so it sits above an open dialog; these undo the popover's default box */
   position: fixed;
+  inset: auto;
+  margin: 0;
+  border: 0;
+  overflow: visible;
   left: 50%;
   bottom: 26px;
   z-index: 80;
@@ -1273,7 +1289,8 @@ input[type='range'] {
   outline: 3px solid rgba(212, 44, 29, 0.55);
   outline-offset: 2px;
 }
-.sw[aria-checked='true'] {
+.sw[aria-checked='true'],
+.sw.custom.on {
   box-shadow: 0 0 0 2px #fffaf2, 0 0 0 4.5px var(--red);
 }
 .sw.rainbow {
@@ -1292,7 +1309,11 @@ input[type='range'] {
   font: 900 18px/1 var(--font);
   color: #6b5a4d;
 }
-.sw.custom[aria-checked='true']::before {
+.sw.custom:focus-within {
+  outline: 3px solid rgba(212, 44, 29, 0.55);
+  outline-offset: 2px;
+}
+.sw.custom.on::before {
   content: '';
 }
 .sw.custom input {
@@ -1409,8 +1430,23 @@ dialog .gal-card h3 {
   background: rgba(255, 255, 255, 0.3);
 }
 
-.pop .field.dim {
-  opacity: 0.5;
+/* the magnet only pulls while tracing: grey the slider, keep the words readable */
+.pop .field.dim input {
+  filter: grayscale(1);
+  opacity: 0.6;
+}
+.pop .field.dim > span:first-child::after {
+  content: ' · while tracing';
+  font-weight: 700;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 /* landing: card on the left, demo drawing and watching eyes visible on the right */
@@ -1428,10 +1464,11 @@ dialog .gal-card h3 {
   opacity: 0;
   visibility: hidden;
 }
-@media (min-width: 1180px) {
+/* keep in step with CARD_LEFT in main.js, which moves the demo drawing to the free side */
+@media (min-width: 900px) and (min-aspect-ratio: 5/4), (max-height: 540px) and (orientation: landscape) {
   #flow[data-active='intro'] {
     justify-items: start;
-    padding-left: clamp(28px, 7vw, 130px);
+    padding-left: 18px;
   }
 }
 .toast {
@@ -1643,6 +1680,141 @@ body[data-theme='night'] :is(.card, .pop, dialog, .result) {
   justify-content: center;
 }
 
+/* medium-wide screens (tablets, small laptops): a narrower, shorter card beside the toy */
+@media (min-width: 900px) and (max-width: 1179px) and (min-aspect-ratio: 5/4) {
+  .card.intro-card {
+    width: min(440px, 42vw);
+    padding-inline: 24px;
+  }
+  .intro-card h1 {
+    font-size: 36px;
+  }
+  .intro-card .perks {
+    display: none;
+  }
+}
+
+/* phones held sideways: tools down both sides, so the toy gets the height */
+@media (max-height: 540px) and (orientation: landscape) {
+  :root {
+    --head: 36px;
+    --rail: 54px;
+  }
+  .app {
+    grid-template-columns: var(--rail) minmax(0, 1fr) var(--rail);
+    grid-template-rows: var(--head) minmax(0, 1fr);
+    grid-template-areas:
+      'head head head'
+      'left stage right';
+    column-gap: 8px;
+    padding: 0 max(6px, env(safe-area-inset-right)) 2px max(6px, env(safe-area-inset-left));
+  }
+  .brand-mark {
+    width: 26px;
+    height: 26px;
+  }
+  .brand-name {
+    font-size: 19px;
+  }
+  .status {
+    padding: 4px 11px 4px 9px;
+    font-size: 11.5px;
+  }
+  .rail {
+    flex-direction: column;
+    justify-content: flex-start;
+    gap: 3px;
+    padding: 0;
+    overflow-y: auto;
+    scrollbar-width: none;
+  }
+  .tool {
+    flex: 1 1 0;
+    justify-content: center;
+    width: 100%;
+    min-height: 34px;
+    max-height: 58px;
+    gap: 2px;
+    padding: 2px 1px;
+    border-radius: 11px;
+    font-size: 9px;
+  }
+  .tool .ico,
+  .tool .pen-dot {
+    width: 18px;
+    height: 18px;
+  }
+  .hintbar {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 2px;
+    z-index: 5;
+    min-height: 0;
+    padding: 0;
+    pointer-events: none;
+  }
+  .hint {
+    display: none;
+  }
+  .chip {
+    pointer-events: auto;
+  }
+  .toast {
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 12px);
+  }
+  .card {
+    padding: 16px 18px 14px;
+    border-radius: 20px;
+  }
+  .card.intro-card {
+    width: min(400px, 52vw);
+  }
+  .intro-card .eyebrow {
+    margin-bottom: 4px;
+    font-size: 10px;
+  }
+  .intro-card h1 {
+    margin-bottom: 10px;
+    font-size: 26px;
+  }
+  .intro-card .lede,
+  .intro-card .perks,
+  .intro-card .facts li + li {
+    display: none;
+  }
+  .intro-card .btn {
+    flex-basis: 100%;
+    padding-block: 9px;
+  }
+  .intro-card .facts {
+    margin-top: 10px;
+    padding-top: 9px;
+    font-size: 12px;
+  }
+}
+
+/* sharing a link */
+.share-url {
+  width: 100%;
+  margin-top: 10px;
+  padding: 9px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font: 700 13px var(--font);
+  color: var(--ink);
+  background: #fff;
+}
+.share-status {
+  min-height: 1.4em;
+  margin: 10px 0 0;
+  font-weight: 800;
+  font-size: 13.5px;
+}
+.intro-card.gift .perks {
+  display: none;
+}
+
 /* chips */
 .chip [data-progress] {
   font-variant-numeric: tabular-nums;
@@ -1795,4 +1967,49 @@ dialog .note {
 .best.none {
   color: var(--ink-soft);
   font-weight: 700;
+}
+
+/* ───────────────────────── light graphics ─────────────────────────
+   For computers that can't keep up (see js/perf.js, or Tune). Blend-mode grain and background blur
+   are the expensive parts; the screen keeps the powder texture of its own background. */
+body.lite::before,
+body.lite .screen .grain,
+body.lite .screen #glow {
+  display: none;
+}
+body.lite .screen .glass {
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.32);
+}
+body.lite .status,
+body.lite .tool,
+body.lite .overlay,
+body.lite dialog.sheet::backdrop {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+/* accuracy check: a little map of the screen inside the result card */
+.acc-map {
+  display: block;
+  width: min(300px, 100%);
+  margin: 4px auto 0;
+  border-radius: 8px;
+  background: #c9c9c5;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.25);
+}
+.acc-map line {
+  stroke: var(--red);
+  stroke-width: 0.9;
+  stroke-dasharray: 2.4 1.8;
+}
+.acc-map .truth {
+  fill: none;
+  stroke: #2f2f35;
+  stroke-width: 1.3;
+}
+.acc-map .guess {
+  fill: var(--red);
+}
+.forget .btn + .btn {
+  margin-left: 6px;
 }

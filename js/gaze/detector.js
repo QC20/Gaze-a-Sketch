@@ -13,7 +13,7 @@ const OPTIONS = {
   minTrackingConfidence: 0.5,
 };
 const INIT_TIMEOUT = 25000;
-const FRAME_TIMEOUT = 8000;
+const FRAME_TIMEOUT = 8000; // once warm; the very first frame gets INIT_TIMEOUT (shaders compile on it)
 
 export const canUseWorker = () => typeof Worker === 'function' && typeof createImageBitmap === 'function' && typeof OffscreenCanvas === 'function';
 
@@ -26,6 +26,8 @@ export const canUseWorker = () => typeof Worker === 'function' && typeof createI
 export async function workerDetector(assets, wasmUrl, model, delegate) {
   const worker = new Worker(new URL('./worker.js', import.meta.url));
   let pending = null;
+  let sent = 0;
+  let warm = false;
   const settle = (fn, value) => {
     const p = pending;
     pending = null;
@@ -35,10 +37,16 @@ export async function workerDetector(assets, wasmUrl, model, delegate) {
   };
   const request = (message, transfer, timeout) =>
     new Promise((resolve, reject) => {
-      pending = { resolve, reject, timer: setTimeout(() => settle('reject', new Error('The tracking worker stopped answering.')), timeout) };
-      worker.postMessage(message, transfer);
+      const id = ++sent;
+      pending = { id, resolve, reject, timer: setTimeout(() => settle('reject', new Error('The tracking worker stopped answering.')), timeout) };
+      worker.postMessage({ ...message, id }, transfer);
     });
-  worker.onmessage = ({ data }) => (data.type === 'error' ? settle('reject', new Error(data.message)) : settle('resolve', data));
+  worker.onmessage = ({ data }) => {
+    // a reply that comes after we gave up on it must not pass for the answer to the next frame
+    if (data.id !== undefined && data.id !== pending?.id) return; // (no id: an older cached worker.js)
+    if (data.type === 'error') settle('reject', new Error(data.message));
+    else settle('resolve', data);
+  };
   worker.onerror = (e) => {
     e.preventDefault?.();
     settle('reject', new Error(e.message || 'The tracking worker could not start.'));
@@ -56,7 +64,8 @@ export async function workerDetector(assets, wasmUrl, model, delegate) {
     delegate,
     async detect(video, ts) {
       const frame = await createImageBitmap(video);
-      const out = await request({ type: 'detect', frame, ts }, [frame], FRAME_TIMEOUT);
+      const out = await request({ type: 'detect', frame, ts }, [frame], warm ? FRAME_TIMEOUT : INIT_TIMEOUT);
+      warm = true;
       return { res: out.res, ms: out.ms };
     },
     close: () => worker.terminate(),

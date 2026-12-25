@@ -14,7 +14,7 @@ self.onmessage = async ({ data: m }) => {
         ...m.options,
         baseOptions: { modelAssetBuffer: new Uint8Array(m.model), delegate: m.delegate },
       });
-      self.postMessage({ type: 'ready' });
+      self.postMessage({ type: 'ready', id: m.id });
     } else if (m.type === 'detect') {
       const t0 = performance.now();
       let res;
@@ -25,11 +25,12 @@ self.onmessage = async ({ data: m }) => {
       }
       self.postMessage({
         type: 'result',
+        id: m.id,
         ms: performance.now() - t0,
         res: { faceLandmarks: res.faceLandmarks, faceBlendshapes: res.faceBlendshapes, facialTransformationMatrixes: res.facialTransformationMatrixes },
       });
     }
   } catch (e) {
-    self.postMessage({ type: 'error', message: String(e?.message ?? e) });
+    self.postMessage({ type: 'error', id: m.id, message: String(e?.message ?? e) });
   }
 };
